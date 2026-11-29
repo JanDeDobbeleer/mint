@@ -235,7 +235,7 @@ func (c *Controller) claim() error {
 	return nil
 }
 
-func (c *Controller) Preflight(ctx context.Context) error {
+func (c *Controller) Preflight(ctx context.Context) (resultErr error) {
 	if err := c.claim(); err != nil {
 		return err
 	}
@@ -243,13 +243,20 @@ func (c *Controller) Preflight(ctx context.Context) error {
 	options.Execution.MaxToolTurns = new(uint32(0))
 	session, err := c.open(ctx, options)
 	if err != nil {
+		if errors.Is(err, core.ErrUnverifiedShutdown) {
+			return errors.Join(errors.New("cannot start isolated Copilot controller"), core.ErrUnverifiedShutdown)
+		}
 		return errors.New("cannot start isolated Copilot controller")
 	}
-	defer func() { _ = session.close() }()
+	defer func() {
+		if session.close() != nil {
+			resultErr = errors.Join(resultErr, core.ErrUnverifiedShutdown)
+		}
+	}()
 	return session.certify(ctx, c.options.Broker.Policy().Tools)
 }
 
-func (c *Controller) Run(ctx context.Context, prompt string) (*a2a.Message, error) {
+func (c *Controller) Run(ctx context.Context, prompt string) (result *a2a.Message, resultErr error) {
 	if c.options.Credential.IsZero() {
 		return nil, errors.New("controller requires a named provider credential")
 	}
@@ -270,9 +277,17 @@ func (c *Controller) Run(ctx context.Context, prompt string) (*a2a.Message, erro
 	})
 	session, err := c.open(workCtx, options)
 	if err != nil {
+		if errors.Is(err, core.ErrUnverifiedShutdown) {
+			return nil, errors.Join(errors.New("cannot start isolated Copilot controller"), core.ErrUnverifiedShutdown)
+		}
 		return nil, errors.New("cannot start isolated Copilot controller")
 	}
-	defer func() { _ = session.close() }()
+	defer func() {
+		if session.close() != nil {
+			result = nil
+			resultErr = errors.Join(resultErr, core.ErrUnverifiedShutdown)
+		}
+	}()
 	if err := session.certify(workCtx, c.options.Broker.Policy().Tools); err != nil {
 		return nil, err
 	}
@@ -343,24 +358,24 @@ func (c *Controller) openSDK(ctx context.Context, options *sdk.CreateSessionOpti
 	client := sdk.NewClient(clientOptions)
 	if err := client.Start(ctx); err != nil {
 		client.ForceStop()
-		return nil, err
+		return nil, core.ErrUnverifiedShutdown
 	}
 	hooks, err := client.RPC.Hooks.Discover(ctx, &rpc.HooksDiscoverRequest{
 		ProjectPaths: []string{options.WorkingDirectory}, HookDirectories: []string{}, ExcludeHostHooks: new(false),
 	})
 	if err != nil || hooks == nil || len(hooks.Hooks) != 0 || len(hooks.Errors) != 0 || len(hooks.Warnings) != 0 {
 		client.ForceStop()
-		return nil, errors.New("runtime cannot certify absence of host and managed file hooks")
+		return nil, errors.Join(errors.New("runtime cannot certify absence of host and managed file hooks"), core.ErrUnverifiedShutdown)
 	}
 	managed, err := client.RPC.ManagedSettings.Resolve(ctx, &rpc.ManagedSettingsResolveRequest{})
 	if err != nil || managed == nil || certifyManaged(&managed.Resolved) != nil {
 		client.ForceStop()
-		return nil, errors.New("runtime cannot certify managed policy before session creation")
+		return nil, errors.Join(errors.New("runtime cannot certify managed policy before session creation"), core.ErrUnverifiedShutdown)
 	}
 	session, err := client.CreateSession(ctx, options)
 	if err != nil {
 		client.ForceStop()
-		return nil, err
+		return nil, core.ErrUnverifiedShutdown
 	}
 	return &sdkControllerSession{client: client, session: session}, nil
 }

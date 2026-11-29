@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/JanDeDobbeleer/mint/internal/core"
 )
 
 func TestProbeRemovesControllerStorageOnSuccessAndFailure(t *testing.T) {
@@ -36,4 +38,19 @@ func TestProbeRemovesControllerStorageOnSuccessAndFailure(t *testing.T) {
 			require.Empty(t, entries)
 		})
 	}
+}
+
+func TestProbeRetainsStorageWhenShutdownIsUnverified(t *testing.T) {
+	options := flowOptions(t)
+	var calls []string
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	var path string
+	err = engine.Probe(t.Context(), func(_ context.Context, request AgentRequest) error {
+		path = request.StateDirectory
+		return core.ErrUnverifiedShutdown
+	})
+	require.ErrorIs(t, err, core.ErrUnverifiedShutdown)
+	require.DirExists(t, path)
 }

@@ -20,6 +20,7 @@ import (
 type fakeControllerSession struct {
 	sendFn     func(context.Context, string) error
 	certifyErr error
+	closeErr   error
 	sent       bool
 	closed     bool
 	aborted    bool
@@ -34,7 +35,7 @@ func (s *fakeControllerSession) send(ctx context.Context, prompt string) error {
 	return nil
 }
 func (s *fakeControllerSession) abort(context.Context) error { s.aborted = true; return nil }
-func (s *fakeControllerSession) close() error                { s.closed = true; return nil }
+func (s *fakeControllerSession) close() error                { s.closed = true; return s.closeErr }
 
 func testController(t *testing.T) *Controller {
 	t.Helper()
@@ -157,6 +158,20 @@ func TestControllerCancelsAndAbortsSession(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, fake.aborted)
 	require.True(t, fake.closed)
+}
+
+func TestControllerReportsUnverifiedShutdown(t *testing.T) {
+	controller := testController(t)
+	fake := &fakeControllerSession{closeErr: errors.New("sensitive runtime detail")}
+	controller.open = func(context.Context, *sdk.CreateSessionOptions) (controllerSession, error) { return fake, nil }
+	_, err := controller.Run(context.Background(), "Analyze.")
+	require.ErrorIs(t, err, core.ErrUnverifiedShutdown)
+	require.NotContains(t, err.Error(), "sensitive runtime detail")
+
+	controller = testController(t)
+	controller.open = func(context.Context, *sdk.CreateSessionOptions) (controllerSession, error) { return fake, nil }
+	err = controller.Preflight(t.Context())
+	require.ErrorIs(t, err, core.ErrUnverifiedShutdown)
 }
 
 func TestControllerRejectsCredentialPromptsAndSpoofedTools(t *testing.T) {

@@ -741,20 +741,26 @@ loop:
 		}
 	}
 	writeErr := <-wrote
+	unverified := func(err error) error {
+		if req.Operation == "exec" && ready {
+			return errors.Join(err, core.ErrUnverifiedShutdown)
+		}
+		return err
+	}
 	if res.err != nil {
 		if ctx.Err() != nil && errors.Is(res.err, ctx.Err()) {
 			return zero, ctx.Err()
 		}
-		return zero, &Failure{"helper protocol: " + res.err.Error()}
+		return zero, unverified(&Failure{"helper protocol: " + res.err.Error()})
 	}
 	if writeErr != nil || waitErr != nil {
-		return zero, &Failure{"helper exited or protocol write failed"}
+		return zero, unverified(&Failure{"helper exited or protocol write failed"})
 	}
 	if res.data.Version != protocolVersion || res.data.SDKRevision != sdkRevision {
-		return zero, &Failure{"helper protocol or SDK version mismatch"}
+		return zero, unverified(&Failure{"helper protocol or SDK version mismatch"})
 	}
 	if res.data.Error != nil {
-		return zero, &Failure{*res.data.Error}
+		return zero, unverified(&Failure{*res.data.Error})
 	}
 	return res.data, nil
 }

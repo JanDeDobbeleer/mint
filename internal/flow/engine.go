@@ -449,7 +449,10 @@ func (e *Engine) Probe(ctx context.Context, probe func(context.Context, AgentReq
 			expected = handoff.KindReview
 		}
 		err = probe(ctx, AgentRequest{Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name, StateDirectory: state})
-		err = errors.Join(err, b.Close(), os.RemoveAll(state))
+		err = errors.Join(err, b.Close())
+		if !errors.Is(err, core.ErrUnverifiedShutdown) {
+			err = errors.Join(err, os.RemoveAll(state))
+		}
 		if err != nil {
 			return err
 		}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -56,6 +57,36 @@ type WorkflowOptions struct {
 }
 
 type Workflows struct{ options WorkflowOptions }
+
+type trackedAgentRunner struct {
+	runner    flow.AgentRunner
+	cancel    context.CancelFunc
+	uncertain *atomic.Bool
+}
+
+type trackedExecutor struct {
+	rt.Executor
+	cancel    context.CancelFunc
+	uncertain *atomic.Bool
+}
+
+func (e trackedExecutor) Exec(ctx context.Context, request rt.ExecRequest) (rt.ExecResult, error) {
+	result, err := e.Executor.Exec(ctx, request)
+	if errors.Is(err, core.ErrUnverifiedShutdown) {
+		e.uncertain.Store(true)
+		e.cancel()
+	}
+	return result, err
+}
+
+func (r trackedAgentRunner) Run(ctx context.Context, request flow.AgentRequest) (*a2a.Message, error) {
+	message, err := r.runner.Run(ctx, request)
+	if errors.Is(err, core.ErrUnverifiedShutdown) {
+		r.uncertain.Store(true)
+		r.cancel()
+	}
+	return message, err
+}
 
 func NewWorkflows(options WorkflowOptions) (*Workflows, error) {
 	if options.Config == nil || options.Runner == nil || options.Executor == nil || options.Signing.IsZero() ||
@@ -294,6 +325,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	if err != nil {
 		return recoveryFailureState(err), err
 	}
+	var uncertainShutdown atomic.Bool
 	workspace, err := stageFiles(files)
 	if err != nil {
 		if errors.Is(err, errWorkspaceCleanup) {
@@ -302,6 +334,11 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		return "failed", err
 	}
 	defer func() {
+		if uncertainShutdown.Load() {
+			resultState = "attention"
+			resultErr = errors.Join(resultErr, fmt.Errorf("%w; retained offline workspace: %s", core.ErrUnverifiedShutdown, workspace))
+			return
+		}
 		if err := os.RemoveAll(workspace); err != nil {
 			resultState = "attention"
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove offline workspace: %w", err))
@@ -312,6 +349,11 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		return "failed", errors.New("cannot allocate isolated controller storage")
 	}
 	defer func() {
+		if uncertainShutdown.Load() {
+			resultState = "attention"
+			resultErr = errors.Join(resultErr, fmt.Errorf("%w; retained controller storage: %s", core.ErrUnverifiedShutdown, controller))
+			return
+		}
 		if err := os.RemoveAll(controller); err != nil {
 			resultState = "attention"
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove controller storage: %w", err))
@@ -360,8 +402,9 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	var persistenceErr error
 	engine, err = flow.New(ctx, flow.Options{
 		Config: w.options.Config, Project: job.Project, Flow: job.Flow, Run: run, Durable: true,
-		Workspace: workspace, StateDirectory: controller, Runner: w.options.Runner, Executor: w.options.Executor,
-		Resume: checkpoint, Actions: actions, Waiter: actions, Prompt: prompt, Feedback: feedback,
+		Workspace: workspace, StateDirectory: controller, Runner: trackedAgentRunner{runner: w.options.Runner, uncertain: &uncertainShutdown, cancel: cancel},
+		Executor: trackedExecutor{Executor: w.options.Executor, uncertain: &uncertainShutdown, cancel: cancel},
+		Resume:   checkpoint, Actions: actions, Waiter: actions, Prompt: prompt, Feedback: feedback,
 		DeniedPaths: denied, Secrets: w.options.Secrets, FetchCredentials: binding.FetchCredentials,
 		Checkpoint: func(result *flow.Result) (checkpointErr error) {
 			recordMu.Lock()

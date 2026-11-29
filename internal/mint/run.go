@@ -218,6 +218,13 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	retain := false
 	ownedWorkspace := ""
 	defer func() {
+		if errors.Is(returned, core.ErrUnverifiedShutdown) {
+			retain = true
+			returned = errors.Join(returned, fmt.Errorf("retained local run storage: %s", runDir))
+			if ownedWorkspace != "" {
+				returned = errors.Join(returned, fmt.Errorf("retained offline workspace: %s", ownedWorkspace))
+			}
+		}
 		if !retain {
 			_ = os.RemoveAll(runDir)
 			if ownedWorkspace != "" {

@@ -116,6 +116,8 @@ var (
 	ErrWindowClosed = errors.New("messaging window closed")
 	// ErrUnknownChecker means a checker could not give a verdict; it must never count as clean.
 	ErrUnknownChecker = errors.New("unknown checker result")
+	// ErrUnverifiedShutdown means a runtime may still be using its resources.
+	ErrUnverifiedShutdown = errors.New("runtime shutdown could not be verified")
 )
 
 // ErrRateLimited reports a rate limit and when to retry.

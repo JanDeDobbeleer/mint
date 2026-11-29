@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -56,6 +57,9 @@ func TestMain(m *testing.M) {
 			}
 			start.Stage = "started"
 			send(start)
+		}
+		if strings.Contains(req.Path, "unverified-fixture") {
+			os.Exit(0)
 		}
 		if strings.Contains(req.Path, "cancel-fixture") {
 			_, _ = io.Copy(io.Discard, os.Stdin)
@@ -133,6 +137,20 @@ func TestCancelClosesOwner(t *testing.T) {
 	_, err := e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: commandPath("cancel-fixture")}})
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestLostHelperResponseMarksShutdownUnverified(t *testing.T) {
+	e := fixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: commandPath("unverified-fixture")}})
+	if !errors.Is(err, core.ErrUnverifiedShutdown) {
+		t.Fatalf("lost response did not mark shutdown as unverified: %v", err)
+	}
+	_, err = e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: commandPath("bad-frame")}})
+	if errors.Is(err, core.ErrUnverifiedShutdown) {
+		t.Fatalf("failure before readiness was incorrectly marked unverified: %v", err)
 	}
 }
 
