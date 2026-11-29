@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
@@ -21,6 +22,7 @@ import (
 	daemonconfig "github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi"
 	"github.com/JanDeDobbeleer/mint/internal/handoff"
 	rt "github.com/JanDeDobbeleer/mint/internal/runtime"
 	"github.com/JanDeDobbeleer/mint/internal/runtime/mxc"
@@ -39,6 +41,7 @@ Options:
   --copilot PATH          Trusted absolute Copilot runtime executable
   --mxc-helper PATH       Trusted absolute mint-mxc helper
   --github-credential NAME Named fine-grained PAT for scoped private reads/draft PRs
+  --github-app            Use the enrolled App with repository/role-scoped leases
   --preflight             Certify runtime/controller capabilities without model calls
 
 The version 2 configuration declares tool roles, approved executables, and staged
@@ -85,6 +88,7 @@ type runOptions struct {
 	resume           string
 	githubCredential string
 	preflight        bool
+	githubApp        bool
 	explicitProject  bool
 	explicitFlow     bool
 }
@@ -104,6 +108,7 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, error) {
 	flags.StringVar(&options.resume, "resume", "", "signed local checkpoint")
 	flags.StringVar(&options.githubCredential, "github-credential", "", "named repository-scoped GitHub credential")
 	flags.BoolVar(&options.preflight, "preflight", false, "capability preflight only")
+	flags.BoolVar(&options.githubApp, "github-app", false, "enrolled GitHub App authentication")
 	flags.Usage = func() { _, _ = fmt.Fprint(stderr, runHelp) }
 	if err := flags.Parse(args); err != nil {
 		return options, err
@@ -121,6 +126,9 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, error) {
 	})
 	if options.resume != "" && (options.stage != "" || options.preflight) {
 		return options, errors.New("resume cannot change entry stages or use preflight-only mode")
+	}
+	if options.githubApp && options.githubCredential != "" {
+		return options, errors.New("app mode and named GitHub PAT mode are mutually exclusive")
 	}
 	if options.resume == "" && options.workspace == "" {
 		return options, errors.New("mint run requires a pre-staged workspace")
@@ -147,7 +155,7 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, error) {
 	return options, nil
 }
 
-func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (returned error) {
 	options, err := parseRunOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -182,6 +190,9 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	if options.helper == "" {
 		options.helper = cfg.Execution.Helper
+	}
+	if options.githubApp && cfg.GitHubApp == nil {
+		return errors.New("app mode requires configured App identifiers")
 	}
 	executor, err := mxc.New(mxc.Config{
 		Helper: options.helper, Backend: cfg.Execution.Backend, Image: cfg.Execution.Image,
@@ -232,6 +243,8 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var signing core.Secret
 	var checkpoint *flow.Checkpoint
 	var githubToken core.Secret
+	var appKey core.Secret
+	var cacheKey core.Secret
 	secrets := []core.Secret{}
 	if !options.preflight {
 		store, err := vault.Unlock(dir, passwordPrompter{terminalPrompter{stdin: stdin, stderr: stderr}})
@@ -245,6 +258,11 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		defer signing.Destroy()
 		secrets = append(secrets, signing)
+		cacheKey, err = store.DeriveKey(githubapi.CacheKeyInfo, 32)
+		if err != nil {
+			return err
+		}
+		defer cacheKey.Destroy()
 		if options.resume != "" {
 			data, err := readRunFile(options.resume, 64<<20)
 			if err != nil {
@@ -289,6 +307,14 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			defer githubToken.Destroy()
 			secrets = append(secrets, githubToken)
 		}
+		if options.githubApp {
+			appKey, err = store.Get(vault.GitHubAppPrivateKey)
+			if err != nil {
+				return errors.New("enrolled App key is unavailable")
+			}
+			defer appKey.Destroy()
+			secrets = append(secrets, appKey)
+		}
 	}
 	workspace := options.workspace
 	if options.resume != "" {
@@ -316,11 +342,20 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	checkpointPath := filepath.Join(runDir, "checkpoint.json")
 	var actions flow.Actions
 	fetchCredentials := []broker.FetchCredential{}
-	if !githubToken.IsZero() {
-		actions = githubaction.New(githubToken, signing, secrets...)
+	if !githubToken.IsZero() || options.githubApp {
+		github, err := newRunGitHub(cfg, options.project, githubToken, appKey, cacheKey, dir, options.githubApp)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			returned = errors.Join(returned, github.Close(cleanup))
+		}()
+		actions = githubaction.NewWithClient(github.client, signing, secrets...)
 		fetchCredentials = append(fetchCredentials, broker.FetchCredential{
 			Host: "api.github.com", PathPrefix: "/repos/" + strings.TrimPrefix(cfg.Projects[options.project].Repo, "github.com/"),
-			Secret: githubToken,
+			Read: github.Fetch,
 		})
 	}
 	var engine *flow.Engine
@@ -338,7 +373,7 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 				return err
 			}
 			return flow.SaveCheckpoint(checkpointPath, flow.Checkpoint{
-				Result: result, Replay: replay, ConfigDigest: configDigest, WorkspaceDigest: digest,
+				Result: result, Replay: replay, ConfigDigest: configDigest, WorkspaceDigest: digest, CheckedDigest: engine.CheckedDigest(),
 			}, signing)
 		},
 	})

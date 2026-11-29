@@ -19,6 +19,7 @@ const maxCheckpoint = 64 << 20
 const checkpointVersion = "mint.local-run.v1"
 
 type Checkpoint struct {
+	CheckedDigest   string  `json:"checkedDigest,omitempty"`
 	Result          *Result `json:"result"`
 	ConfigDigest    string  `json:"configDigest"`
 	WorkspaceDigest string  `json:"workspaceDigest"`
@@ -123,3 +124,5 @@ func SaveCheckpoint(path string, checkpoint Checkpoint, key core.Secret) error {
 }
 
 func (e *Engine) ReplaySnapshot() ([]byte, error) { return e.validator.Snapshot() }
+
+func (e *Engine) CheckedDigest() string { return e.checked }

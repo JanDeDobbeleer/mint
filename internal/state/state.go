@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
 )
@@ -46,6 +47,11 @@ var (
 // State is the signed run state. Everything in it is visible to anyone who can read the PR, so it never holds a
 // secret. Unknown fields are rejected on decode so that a newer writer cannot be silently misread by an older reader.
 type State struct {
+	Checkpoint string    `json:"checkpoint,omitempty"`
+	Base       string    `json:"base,omitempty"`
+	Config     string    `json:"config,omitempty"`
+	Owner      string    `json:"owner,omitempty"`
+	LeaseUntil time.Time `json:"lease_until,omitzero"`
 	// Counters are budget counters keyed by name (attempts, retries, premium requests).
 	Counters map[string]int64 `json:"counters,omitempty"`
 	// Flow is the flow name.

@@ -16,6 +16,7 @@ func TestRunOptionsPreserveExplicitResumeBindingsAndRejectCredentials(t *testing
 	for _, args := range [][]string{
 		{"--workspace", t.TempDir(), "--prompt", "task", "--github-credential", "github_pat_do-not-pass-tokens"},
 		{"--workspace", t.TempDir(), "--prompt", "task", "--github-credential", "github-app-private-key"},
+		{"--workspace", t.TempDir(), "--prompt", "task", "--github-app", "--github-credential", "repo-read"},
 		{"--resume", "checkpoint.json", "--stage", "implement"},
 		{"--resume", "checkpoint.json", "--preflight"},
 		{"--workspace", t.TempDir(), "--prompt", "task", "--mxc-helper", "relative.exe"},

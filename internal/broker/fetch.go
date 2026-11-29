@@ -36,6 +36,7 @@ type fetcher struct {
 }
 
 type FetchCredential struct {
+	Read       func(context.Context, string) (FetchResult, error)
 	Secret     core.Secret
 	Host       string
 	PathPrefix string
@@ -70,6 +71,9 @@ func (f *fetcher) authorize(request *http.Request) {
 		return
 	}
 	for _, credential := range f.credentials {
+		if credential.Secret.IsZero() {
+			continue
+		}
 		target := request.URL.Path
 		prefix := strings.TrimSuffix(credential.PathPrefix, "/")
 		if strings.EqualFold(request.URL.Hostname(), credential.Host) &&
@@ -163,6 +167,25 @@ func (f *fetcher) get(ctx context.Context, rawURL string) (FetchResult, error) {
 	}
 	if err := validURL(target); err != nil {
 		return FetchResult{}, err
+	}
+	for _, credential := range f.credentials {
+		prefix := strings.TrimSuffix(credential.PathPrefix, "/")
+		if credential.Read != nil && target.Scheme == "https" && strings.EqualFold(target.Hostname(), credential.Host) &&
+			path.Clean(target.Path) == target.Path && !strings.ContainsAny(target.Path, "%\\\x00\r\n") &&
+			(target.Path == prefix || strings.HasPrefix(target.Path, prefix+"/")) {
+			result, err := credential.Read(ctx, rawURL)
+			if err != nil {
+				return FetchResult{}, err
+			}
+			sum := sha256.Sum256([]byte(result.Text))
+			digest := hex.EncodeToString(sum[:])
+			if len(result.Text) > maxFetchBytes || !utf8.ValidString(result.Text) ||
+				result.URL != rawURL || result.Digest != digest || result.SourceID != "source-"+digest ||
+				result.RetrievedAt.IsZero() || len(result.MediaType) > 128 {
+				return FetchResult{}, errors.New("scoped read returned invalid inert text or provenance")
+			}
+			return result, nil
+		}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

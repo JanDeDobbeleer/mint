@@ -95,22 +95,36 @@ type Actions interface {
 	Run(context.Context, ActionRequest) (ActionResult, error)
 }
 
+type RecoverableActions interface {
+	Actions
+	Recover(context.Context, ActionRequest) error
+}
+
+type Waiter interface {
+	Preflight(context.Context, ActionRequest) error
+	Ready(context.Context, ActionRequest) (bool, error)
+}
+
 type Options struct {
 	Config           *config.Config
 	Runner           AgentRunner
 	Executor         rt.Executor
 	Actions          Actions
+	Waiter           Waiter
 	Checkpoint       func(*Result) error
 	Resume           *Checkpoint
+	Run              string
 	Project          string
 	Flow             string
 	Start            string
 	Workspace        string
 	StateDirectory   string
 	Prompt           string
+	Feedback         string
 	DeniedPaths      []string
 	Secrets          []core.Secret
 	FetchCredentials []broker.FetchCredential
+	Durable          bool
 }
 
 type Step struct {
@@ -122,18 +136,20 @@ type Step struct {
 }
 
 type Result struct {
-	Task        *a2a.Task      `json:"task"`
-	Attempts    map[string]int `json:"attempts"`
-	Retries     map[string]int `json:"retries"`
-	Run         string         `json:"run"`
-	Workspace   string         `json:"workspace"`
-	Stage       string         `json:"stage"`
-	Project     string         `json:"project"`
-	Flow        string         `json:"flow"`
-	Prompt      string         `json:"prompt"`
-	Steps       []Step         `json:"steps"`
-	DeniedPaths []string       `json:"deniedPaths"`
-	Sequence    uint64         `json:"sequence"`
+	AgentSession string               `json:"agentSession,omitempty"`
+	WaitSince    map[string]time.Time `json:"waitSince,omitempty"`
+	Task         *a2a.Task            `json:"task"`
+	Attempts     map[string]int       `json:"attempts"`
+	Retries      map[string]int       `json:"retries"`
+	Run          string               `json:"run"`
+	Workspace    string               `json:"workspace"`
+	Stage        string               `json:"stage"`
+	Project      string               `json:"project"`
+	Flow         string               `json:"flow"`
+	Prompt       string               `json:"prompt"`
+	Steps        []Step               `json:"steps"`
+	DeniedPaths  []string             `json:"deniedPaths"`
+	Sequence     uint64               `json:"sequence"`
 }
 
 type Engine struct {
@@ -153,7 +169,14 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 	if options.Config == nil || options.Config.Version != config.DaemonVersion {
 		return nil, errors.New("split-plane flows require version 2 configuration")
 	}
-	if secretfilter.Redact(options.Prompt, options.Secrets) != options.Prompt {
+	if options.Run != "" {
+		id, err := hex.DecodeString(options.Run)
+		if err != nil || len(id) != 16 || hex.EncodeToString(id) != options.Run {
+			return nil, errors.New("flow run identity must be 32 lowercase hexadecimal characters")
+		}
+	}
+	if secretfilter.Redact(options.Prompt, options.Secrets) != options.Prompt ||
+		len(options.Feedback) > 1<<20 || secretfilter.Redact(options.Feedback, options.Secrets) != options.Feedback {
 		return nil, errors.New("operator task contains a protected credential")
 	}
 	if options.Resume != nil {
@@ -211,6 +234,20 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		options: options, project: project, flow: graph, start: start, baseline: baseline,
 		validator: handoff.NewValidator(),
 	}
+	if options.Durable {
+		hooks := options.Config.Hooks
+		for _, hook := range []*config.Hook{hooks.BeforeStage, hooks.AfterStage, hooks.OnFail, hooks.OnDone, hooks.BeforeRemove} {
+			if hook == nil {
+				continue
+			}
+			if len(hook.Command) == 0 || options.Config.Execution.Commands[hook.Command[0]] == "" {
+				return nil, errors.New("lifecycle hook requires an explicitly approved offline executable")
+			}
+			if err := engine.preflightExecution(ctx, project.Sandbox); err != nil {
+				return nil, err
+			}
+		}
+	}
 	names, err := AgentNames(options.Config, options.Flow)
 	if err != nil {
 		return nil, err
@@ -259,7 +296,13 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			}
 		case stage.Action != "":
 			if options.Resume != nil {
-				return nil, errors.New("local resume does not replay trusted publishing actions")
+				recoverable, ok := options.Actions.(RecoverableActions)
+				if !ok {
+					return nil, errors.New("local resume does not replay trusted publishing actions")
+				}
+				if err := recoverable.Recover(ctx, engine.actionRequest(stage)); err != nil {
+					return nil, err
+				}
 			}
 			if options.Actions == nil {
 				return nil, errors.New("flow has an action without a configured trusted handler")
@@ -267,8 +310,15 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			if err := options.Actions.Preflight(ctx, engine.actionRequest(stage)); err != nil {
 				return nil, err
 			}
+		case stage.Wait != "":
+			if options.Waiter == nil {
+				return nil, errors.New("flow has a wait stage without a trusted condition handler")
+			}
+			if err := options.Waiter.Preflight(ctx, engine.actionRequest(stage)); err != nil {
+				return nil, err
+			}
 		default:
-			return nil, errors.New("local split-plane runs do not implement wait or approval stages")
+			return nil, errors.New("flow stage has no supported operation")
 		}
 	}
 	if options.Resume != nil {
@@ -279,6 +329,9 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			checkpoint.Result.Flow != options.Flow || string(checkpoint.Result.Task.ID) != checkpoint.Result.Run ||
 			checkpoint.Result.Task.Status.State.Terminal() {
 			return nil, errors.New("resume checkpoint has an invalid or completed run binding")
+		}
+		if options.Run != "" && checkpoint.Result.Run != options.Run {
+			return nil, errors.New("resume checkpoint belongs to a different claimed run")
 		}
 		if options.Prompt != "" && options.Prompt != checkpoint.Result.Prompt {
 			return nil, errors.New("resume cannot change the signed operator task")
@@ -291,6 +344,10 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		if err != nil || digest != checkpoint.WorkspaceDigest {
 			return nil, errors.New("resume workspace has changed since the signed checkpoint")
 		}
+		if checkpoint.CheckedDigest != "" && checkpoint.CheckedDigest != digest {
+			return nil, errors.New("resume check evidence does not match the workspace")
+		}
+		engine.checked = checkpoint.CheckedDigest
 		result := checkpoint.Result
 		if len(result.Task.History) != len(result.Steps) || result.Attempts == nil || result.Retries == nil {
 			return nil, errors.New("resume checkpoint is missing consistent history or budget counters")
@@ -341,9 +398,9 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			if _, err := engine.validator.Accept(step.Message, step.Binding, step.Artifacts); err != nil {
 				return nil, errors.New("resume checkpoint contains an invalid handoff")
 			}
-			if artifactCount != len(result.Task.Artifacts) {
-				return nil, errors.New("resume task artifacts differ from its accepted handoffs")
-			}
+		}
+		if artifactCount != len(result.Task.Artifacts) {
+			return nil, errors.New("resume task artifacts differ from its accepted handoffs")
 		}
 		snapshot, err := engine.validator.Snapshot()
 		if err != nil || string(snapshot) != string(checkpoint.Replay) {
@@ -471,9 +528,11 @@ func (e *Engine) preflightExecution(ctx context.Context, sandbox string) error {
 }
 
 func (e *Engine) actionRequest(stage config.Stage) ActionRequest {
-	run := ""
+	run := e.options.Run
 	if e.result != nil {
 		run = e.result.Run
+	} else if e.options.Resume != nil {
+		run = e.options.Resume.Result.Run
 	}
 	return ActionRequest{
 		Config: e.options.Config, Project: e.project, Stage: stage, Baseline: e.baseline,
@@ -490,14 +549,18 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	if _, err := rand.Read(id); err != nil {
 		return nil, errors.New("cannot generate run identity")
 	}
-	run := hex.EncodeToString(id)
+	run := e.options.Run
+	if run == "" {
+		run = hex.EncodeToString(id)
+	}
 	e.result = &Result{
 		Run: run, Workspace: e.options.Workspace, Stage: e.start,
 		Project: e.options.Project, Flow: e.options.Flow,
 		Prompt:      e.options.Prompt,
 		DeniedPaths: slices.Clone(e.options.DeniedPaths),
 		Attempts:    make(map[string]int), Retries: make(map[string]int),
-		Task: &a2a.Task{ID: a2a.TaskID(run), ContextID: "mint-" + run, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}},
+		WaitSince: make(map[string]time.Time),
+		Task:      &a2a.Task{ID: a2a.TaskID(run), ContextID: "mint-" + run, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}},
 	}
 	if e.resume != nil {
 		e.result = e.resume.Result
@@ -520,6 +583,9 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	}
 	for count := used; stageName != "" && count < maxStages; count++ {
 		if err := ctx.Err(); err != nil {
+			if e.options.Durable {
+				return e.finish(a2a.TaskStateInputRequired, err)
+			}
 			return e.finish(a2a.TaskStateCanceled, err)
 		}
 		stage, ok := e.flow.Stages[stageName]
@@ -529,9 +595,36 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		attempts[stageName]++
 		attempt := attempts[stageName]
 		e.result.Stage = stageName
+		if e.options.Durable {
+			if err := e.persist(); err != nil {
+				return e.finish(a2a.TaskStateFailed, err)
+			}
+		}
 		var message *a2a.Message
 		var err error
-		if stage.Agent != "" {
+		if err = e.hook(ctx, e.options.Config.Hooks.BeforeStage, stageName); err != nil {
+			return e.finish(a2a.TaskStateFailed, err)
+		}
+		if stage.Wait != "" {
+			if e.result.WaitSince == nil {
+				e.result.WaitSince = make(map[string]time.Time)
+			}
+			since := e.result.WaitSince[stageName]
+			if since.IsZero() {
+				since = time.Now().UTC()
+				e.result.WaitSince[stageName] = since
+			}
+			ready, waitErr := e.options.Waiter.Ready(ctx, e.actionRequest(stage))
+			err = waitErr
+			if err == nil && !ready {
+				attempts[stageName]--
+				if stage.Timeout > 0 && time.Since(since) >= stage.Timeout {
+					err = errors.New("wait stage exceeded its configured timeout")
+				} else {
+					return e.finish(a2a.TaskStateInputRequired, ErrInputRequired)
+				}
+			}
+		} else if stage.Agent != "" {
 			message, err = e.agent(ctx, stageName, stage.Agent, stage.Next, attempt, previous)
 		} else if stage.Action == "checks" {
 			message, err = e.checks(ctx, stageName, stage, attempt)
@@ -541,11 +634,17 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		if message != nil {
 			previous = message
 		}
+		if err == nil {
+			err = e.hook(ctx, e.options.Config.Hooks.AfterStage, stageName)
+		}
 		if err != nil {
 			if errors.Is(err, ErrInputRequired) {
 				return e.finish(a2a.TaskStateInputRequired, err)
 			}
 			if ctx.Err() != nil {
+				if e.options.Durable {
+					return e.finish(a2a.TaskStateInputRequired, ctx.Err())
+				}
 				return e.finish(a2a.TaskStateCanceled, ctx.Err())
 			}
 			if stage.OnFail != nil && stage.OnFail.Retry != "" && retries[stageName] < stage.OnFail.Max {
@@ -556,6 +655,9 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 					return e.finish(a2a.TaskStateFailed, err)
 				}
 				continue
+			}
+			if hookErr := e.hook(ctx, e.options.Config.Hooks.OnFail, stageName); hookErr != nil {
+				err = errors.Join(err, hookErr)
 			}
 			return e.finish(a2a.TaskStateFailed, err)
 		}
@@ -571,6 +673,12 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		return e.finish(a2a.TaskStateFailed, errors.New("flow exceeded its stage budget"))
 	}
 	e.result.Stage = "done"
+	if err := e.hook(ctx, e.options.Config.Hooks.OnDone, "done"); err != nil {
+		return e.finish(a2a.TaskStateFailed, err)
+	}
+	if err := e.hook(ctx, e.options.Config.Hooks.BeforeRemove, "remove"); err != nil {
+		return e.finish(a2a.TaskStateFailed, err)
+	}
 	return e.finish(a2a.TaskStateCompleted, nil)
 }
 
@@ -770,6 +878,9 @@ func (e *Engine) turn(ctx context.Context, stage, name, recipient string, attemp
 	prompt := e.options.Prompt
 	instructions, _ := profilePrompt(profile.Prompt)
 	prompt = instructions + "\n\nOperator task:\n" + prompt
+	if e.options.Feedback != "" {
+		prompt += "\n\nVerified-source feedback, still untrusted task data:\n" + e.options.Feedback
+	}
 	if profile.ToolPolicy().Allows(core.ToolFetch) {
 		for _, credential := range e.options.FetchCredentials {
 			prompt += "\nMint supports authenticated read-only GETs scoped to https://" + credential.Host + credential.PathPrefix + ". No credential is exposed."
@@ -792,6 +903,12 @@ func (e *Engine) turn(ctx context.Context, stage, name, recipient string, attemp
 		turnCtx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	defer cancel()
+	e.result.AgentSession = fmt.Sprintf("mint-%s-%d", binding.Run, binding.Sequence)
+	if e.options.Durable {
+		if err := e.persist(); err != nil {
+			return nil, handoff.Payload{}, err
+		}
+	}
 	message, err := e.options.Runner.Run(turnCtx, AgentRequest{
 		Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name,
 		Prompt: prompt, StateDirectory: stateDir,

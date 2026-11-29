@@ -12,9 +12,11 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/JanDeDobbeleer/mint/internal/schedule"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -380,7 +382,7 @@ func (c *Config) checkFallbackCycle(p *problems, start string) {
 
 var (
 	repoPattern   = regexp.MustCompile(`^github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	senderSchemes = []string{"github:", "email:", "whatsapp:"}
+	senderSchemes = []string{"github:", "github-id:", "email:", "whatsapp:"}
 )
 
 func (c *Config) validateProjects(p *problems, opts Options) {
@@ -421,7 +423,12 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 		for i, s := range pr.Senders {
 			sp := fmt.Sprintf("%s.senders[%d]", path, i)
 			if !slices.ContainsFunc(senderSchemes, func(prefix string) bool { return len(s.Match) > len(prefix) && strings.HasPrefix(s.Match, prefix) }) {
-				p.add(sp+".match", "must start with github:, email: or whatsapp: followed by an identity")
+				p.add(sp+".match", "must start with github:, github-id:, email: or whatsapp: followed by an identity")
+			}
+			if value, numeric := strings.CutPrefix(s.Match, "github-id:"); numeric {
+				if id, err := strconv.ParseInt(value, 10, 64); err != nil || id <= 0 {
+					p.add(sp+".match", "GitHub numeric identity must be positive")
+				}
 			}
 			if s.Trust != "maintainer" && s.Trust != "customer" {
 				p.add(sp+".trust", "must be maintainer or customer")
@@ -467,6 +474,9 @@ func (c *Config) validateIntegration(p *problems, path string, in Integration) {
 			p.add(path+".tz", "a time zone is required")
 		} else if _, err := time.LoadLocation(in.TZ); err != nil {
 			p.add(path+".tz", "unknown time zone")
+		}
+		if _, err := schedule.Parse(in.Schedule, in.TZ); err != nil {
+			p.add(path+".schedule", "invalid cron expression or time zone")
 		}
 		if in.Interval != 0 || in.Method != "" {
 			p.add(path, "interval and method belong to merge; next-branch always merges the next branch with a merge commit")
@@ -535,6 +545,15 @@ func (c *Config) validateFlows(p *problems) {
 		}
 		if f.On.Schedule != "" && len(strings.Fields(f.On.Schedule)) != 5 {
 			p.add(path+".on.schedule", "must be a 5-field cron expression")
+		}
+		if f.On.Schedule != "" {
+			zone := f.On.TZ
+			if zone == "" {
+				zone = "UTC"
+			}
+			if _, err := schedule.Parse(f.On.Schedule, zone); err != nil {
+				p.add(path+".on.schedule", "invalid cron expression or time zone")
+			}
 		}
 		if len(f.Stages) == 0 {
 			p.add(path+".stages", "a flow needs at least one stage")

@@ -103,7 +103,7 @@ func New(options Options) (*Broker, error) {
 		return nil, errors.New("fetch credentials are restricted to online read/fetch profiles")
 	}
 	for _, credential := range options.FetchCredentials {
-		if credential.Secret.IsZero() || credential.Host == "" || credential.PathPrefix == "" {
+		if (credential.Secret.IsZero() && credential.Read == nil) || credential.Host == "" || credential.PathPrefix == "" {
 			_ = root.Close()
 			return nil, errors.New("fetch credentials require an explicit host and path scope")
 		}

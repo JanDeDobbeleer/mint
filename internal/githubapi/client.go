@@ -4,6 +4,7 @@ package githubapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +15,14 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
+	"github.com/JanDeDobbeleer/mint/internal/secretfilter"
 	"github.com/JanDeDobbeleer/mint/internal/strictjson"
 )
 
@@ -37,6 +40,7 @@ type Client struct {
 	now        func() time.Time
 	root       *os.Root
 	gate       chan struct{}
+	source     CredentialSource
 	token      core.Secret
 	cacheKey   core.Secret
 	repository string
@@ -47,6 +51,38 @@ type Client struct {
 	generation uint64
 	mu         sync.Mutex
 	closed     bool
+}
+
+// Credential is a scoped lease owned by trusted host code, never an agent tool argument.
+type Credential interface {
+	Token() core.Secret
+	Generation() uint64
+	Release(context.Context) error
+}
+
+type CredentialSource func(context.Context, string, string) (Credential, error)
+
+type API interface {
+	Request(context.Context, string, string, any) (*Response, error)
+}
+
+type CredentialCleanupError struct{}
+
+func (CredentialCleanupError) Error() string { return "scoped GitHub credential cleanup failed" }
+
+func NewWithSource(repository string, source CredentialSource, directory string, key core.Secret) (*Client, error) {
+	if source == nil {
+		return nil, errors.New("GitHub client requires a scoped credential source")
+	}
+	placeholder := core.NewSecretString("unused-source-credential")
+	defer placeholder.Destroy()
+	client, err := New(repository, placeholder, 1, directory, key)
+	if err != nil {
+		return nil, err
+	}
+	client.token.Destroy()
+	client.source = source
+	return client, nil
 }
 
 type Response struct {
@@ -121,7 +157,15 @@ func validToken(token string) bool {
 
 func (c *Client) scopedURL(target string) (string, error) {
 	u, err := url.Parse(target)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.RawPath != "" ||
+	if err != nil {
+		return "", errors.New("GitHub request URL is not canonical")
+	}
+	prefix := "/repos/" + c.repository
+	refPath := strings.HasPrefix(u.Path, prefix+"/git/ref/heads/") || strings.HasPrefix(u.Path, prefix+"/git/refs/heads/")
+	if u.RawPath != "" && refPath && strings.ReplaceAll(strings.ToLower(u.RawPath), "%2f", "/") != strings.ToLower(u.Path) {
+		return "", errors.New("GitHub ref path contains unsupported encoding")
+	}
+	if u.User != nil || u.Opaque != "" || u.Fragment != "" || (u.RawPath != "" && !refPath) ||
 		strings.ContainsAny(target, "\\\r\n\x00") || strings.ContainsAny(u.Path, "%\\\r\n\x00") ||
 		path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") {
 		return "", errors.New("GitHub request URL is not canonical")
@@ -137,7 +181,6 @@ func (c *Client) scopedURL(target string) (string, error) {
 		}
 		u.Scheme, u.Host = origin.Scheme, origin.Host
 	}
-	prefix := "/repos/" + c.repository
 	if u.Path != prefix && !strings.HasPrefix(u.Path, prefix+"/") {
 		return "", errors.New("GitHub request URL is outside its repository")
 	}
@@ -146,7 +189,7 @@ func (c *Client) scopedURL(target string) (string, error) {
 
 // Request serializes requests and spaces writes by at least one second.
 // Mutations are never retried automatically. The caller owns bounded retry policy.
-func (c *Client) Request(ctx context.Context, method, target string, input any) (*Response, error) {
+func (c *Client) Request(ctx context.Context, method, target string, input any) (result *Response, returned error) {
 	if method != http.MethodGet && method != http.MethodPost && method != http.MethodPatch &&
 		method != http.MethodPut && method != http.MethodDelete {
 		return nil, errors.New("unsupported GitHub request method")
@@ -188,6 +231,31 @@ func (c *Client) Request(ctx context.Context, method, target string, input any) 
 			return nil, errors.New("GitHub request exceeds its JSON budget")
 		}
 		defer clear(body)
+	}
+	if c.source != nil {
+		lease, err := c.source(ctx, method, address)
+		if err != nil {
+			return nil, err
+		}
+		if lease == nil {
+			return nil, errors.New("GitHub credential source returned no lease")
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := lease.Release(cleanup); err != nil {
+				c.closed = true
+				returned = errors.Join(returned, CredentialCleanupError{})
+			}
+			c.token = core.Secret{}
+		}()
+		if !validToken(lease.Token().Reveal()) || lease.Generation() == 0 {
+			return nil, errors.New("GitHub credential source returned an invalid lease")
+		}
+		c.token, c.generation = lease.Token(), lease.Generation()
+		if c.metrics.Generation != c.generation {
+			c.metrics = Metrics{Generation: c.generation}
+		}
 	}
 	var cached *cacheEntry
 	if !write {
@@ -257,7 +325,7 @@ func (c *Client) Request(ctx context.Context, method, target string, input any) 
 		}
 		return nil, APIError{Status: response.StatusCode}
 	}
-	result := &Response{Status: response.StatusCode}
+	result = &Response{Status: response.StatusCode}
 	if response.StatusCode == http.StatusNoContent {
 		return result, nil
 	}
@@ -265,6 +333,10 @@ func (c *Client) Request(ctx context.Context, method, target string, input any) 
 	if err != nil || !validJSON(data) {
 		clear(data)
 		return nil, errors.New("GitHub response is malformed or exceeds its JSON budget")
+	}
+	if containsCredential(data, c.token) {
+		clear(data)
+		return nil, errors.New("GitHub response contains a protected credential")
 	}
 	result.Body = data
 	if result.Next, err = c.nextURL(response.Header.Get("Link")); err != nil {
@@ -291,6 +363,45 @@ func (c *Client) Request(ctx context.Context, method, target string, input any) 
 func validJSON(data []byte) bool {
 	var value any
 	return strictjson.Decode(data, maxResponse, &value) == nil
+}
+
+func containsCredential(data []byte, token core.Secret) bool {
+	var value any
+	if json.Unmarshal(data, &value) != nil {
+		return true
+	}
+	secrets := []core.Secret{token}
+	check := func(text string) bool {
+		if secretfilter.Redact(text, secrets) != text {
+			return true
+		}
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			decoded, err := encoding.DecodeString(strings.ReplaceAll(text, "\n", ""))
+			if err == nil && secretfilter.Redact(string(decoded), secrets) != string(decoded) {
+				clear(decoded)
+				return true
+			}
+			clear(decoded)
+		}
+		return false
+	}
+	var walk func(any) bool
+	walk = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return check(v)
+		case []any:
+			return slices.ContainsFunc(v, walk)
+		case map[string]any:
+			for key, item := range v {
+				if check(key) || walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(value)
 }
 
 func validETag(value string) bool { return len(value) <= 1024 && etagPattern.MatchString(value) }

@@ -1,7 +1,8 @@
 # Split-plane daemon configuration. No secret values, host hooks, or online command profiles.
 version: 2
 
-# Optional offline App enrolment; does not activate App authentication in mint run.
+# App authentication requires enrolment through `mint app enroll`.
+# The daemon requires App identifiers and repository IDs.
 # github_app:
 #   issuer: Iv1.example
 #   installation_id: 42

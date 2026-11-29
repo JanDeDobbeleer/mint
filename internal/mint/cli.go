@@ -25,6 +25,9 @@ Usage:
   mint creds add|list|rm [NAME]
   mint app enroll [OPTIONS]
   mint run [OPTIONS]
+  mint image stage|approve|update|prune [OPTIONS]
+  mint serve|status [OPTIONS]
+  mint validate [--config PATH]
   mint [COPILOT ARGUMENTS...]
 
 Credentials: 'mint creds --help' manages named credentials in the encrypted vault.
@@ -70,6 +73,15 @@ func Run(ctx context.Context, args []string, _ string, stdin io.Reader, stdout, 
 	}
 	if len(args) > 0 && args[0] == "app" {
 		return runApp(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "image" {
+		return runImage(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && (args[0] == "serve" || args[0] == "status") {
+		return runServe(ctx, args[1:], args[0] == "status", stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "validate" {
+		return runValidate(args[1:], stdout)
 	}
 	if err := copilot.CheckLaunchArgs(args); err != nil {
 		return err

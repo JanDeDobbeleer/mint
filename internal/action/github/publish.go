@@ -17,10 +17,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi"
 	"github.com/JanDeDobbeleer/mint/internal/secretfilter"
 	"github.com/JanDeDobbeleer/mint/internal/state"
 )
@@ -30,6 +30,7 @@ var shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 type Publisher struct {
+	shared      githubapi.API
 	client      *http.Client
 	token       core.Secret
 	signing     core.Secret
@@ -43,6 +44,10 @@ type Publisher struct {
 	baseURL     string
 	secrets     []core.Secret
 	prepared    bool
+}
+
+func NewWithClient(client githubapi.API, signing core.Secret, secrets ...core.Secret) *Publisher {
+	return &Publisher{shared: client, signing: signing, secrets: append(slices.Clone(secrets), signing)}
 }
 
 type publication struct {
@@ -70,6 +75,16 @@ type apiError struct{ status int }
 func (e apiError) Error() string { return fmt.Sprintf("GitHub publication returned HTTP %d", e.status) }
 
 func (p *Publisher) request(ctx context.Context, method, path string, input, output any) error {
+	if p.shared != nil {
+		result, err := p.shared.Request(ctx, method, path, input)
+		if result != nil && output != nil && json.Unmarshal(result.Body, output) != nil {
+			return errors.New("GitHub returned an invalid structured response")
+		}
+		if api, ok := errors.AsType[githubapi.APIError](err); ok {
+			return apiError{status: api.Status}
+		}
+		return err
+	}
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -111,7 +126,7 @@ func (p *Publisher) Preflight(ctx context.Context, request flow.ActionRequest) e
 	if request.Stage.Action != "github.open-pr" {
 		return errors.New("trusted GitHub handler only supports draft pull request publication")
 	}
-	if p.token.IsZero() || p.signing.IsZero() || !strings.HasPrefix(p.token.Reveal(), "github_pat_") {
+	if p.signing.IsZero() || (p.shared == nil && (p.token.IsZero() || !strings.HasPrefix(p.token.Reveal(), "github_pat_"))) {
 		return errors.New("GitHub publication requires a named repository-restricted fine-grained PAT")
 	}
 	for key, value := range request.Stage.With {
@@ -271,50 +286,15 @@ func (p *Publisher) Run(ctx context.Context, request flow.ActionRequest) (flow.A
 	if request.Project.Output != nil {
 		output = *request.Project.Output
 	}
-	maxBytes := output.MaxPatchBytes
-	if maxBytes == 0 {
-		maxBytes = 1 << 20
+	changed, err := ValidateDiff(request.Baseline, current, output, p.secrets)
+	if err != nil {
+		return flow.ActionResult{}, err
 	}
-	paths := make([]string, 0, len(current)+len(request.Baseline))
-	seen := make(map[string]bool)
-	for name := range current {
-		paths = append(paths, name)
-		seen[name] = true
-	}
-	for name := range request.Baseline {
-		if !seen[name] {
-			paths = append(paths, name)
-		}
-	}
-	slices.Sort(paths)
-	changed := []string{}
-	total := 0
-	for _, name := range paths {
-		before, had := request.Baseline[name]
-		after, has := current[name]
-		if had == has && bytes.Equal(before.Data, after.Data) {
-			continue
-		}
+	for _, name := range changed {
+		_, had := request.Baseline[name]
 		if had && p.modes[name] == "" {
 			return flow.ActionResult{}, errors.New("publication cannot modify pre-existing untracked staging files")
 		}
-		for _, protected := range append([]string{".git", ".mint-cache"}, output.ProtectedPaths...) {
-			path, prefix := strings.ToLower(name), strings.ToLower(strings.TrimSuffix(protected, "/"))
-			if path == prefix || strings.HasPrefix(path, prefix+"/") {
-				return flow.ActionResult{}, errors.New("workspace changed a protected publication path")
-			}
-		}
-		if !utf8.Valid(after.Data) || !utf8.Valid(before.Data) || bytes.ContainsRune(after.Data, 0) || bytes.ContainsRune(before.Data, 0) {
-			return flow.ActionResult{}, errors.New("publication only accepts bounded text changes; put build outputs in .mint-cache")
-		}
-		if secretfilter.Redact(string(after.Data), p.secrets) != string(after.Data) {
-			return flow.ActionResult{}, errors.New("workspace change contains a protected credential")
-		}
-		total += len(before.Data) + len(after.Data)
-		if total > maxBytes {
-			return flow.ActionResult{}, errors.New("workspace changes exceed the configured patch budget")
-		}
-		changed = append(changed, name)
 	}
 	if len(changed) == 0 {
 		return flow.ActionResult{}, errors.New("offline flow produced no publishable change")
@@ -448,6 +428,9 @@ func (p *Publisher) writeCheckpoint(ctx context.Context, request flow.ActionRequ
 	}
 	if err := p.request(ctx, http.MethodPost, p.prefix()+fmt.Sprintf("/issues/%d/comments", p.pending.Number),
 		map[string]string{"body": body}, nil); err != nil {
+		if _, done := errors.AsType[githubapi.CredentialCleanupError](err); done {
+			p.pending.Checkpointed = true
+		}
 		return errors.New("draft pull request exists, but its signed run checkpoint could not be persisted")
 	}
 	p.pending.Checkpointed = true

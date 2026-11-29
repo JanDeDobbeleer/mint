@@ -53,6 +53,7 @@ type grant struct {
 
 // App owns its own copy of a vault-loaded key. Close revokes all outstanding grants.
 type App struct {
+	principal    *Principal
 	client       *http.Client
 	now          func() time.Time
 	current      map[scope]*grant
@@ -209,7 +210,9 @@ func (a *App) request(ctx context.Context, method, path string, token core.Secre
 	if err != nil {
 		return nil, errors.New("cannot construct GitHub identity request")
 	}
-	req.Header.Set("Authorization", "Bearer "+token.Reveal())
+	if !token.IsZero() {
+		req.Header.Set("Authorization", "Bearer "+token.Reveal())
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
