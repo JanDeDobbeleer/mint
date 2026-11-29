@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/stretchr/testify/require"
@@ -99,7 +100,7 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	git := journaltest.New(t)
 	_, err = git.SetDefaultFiles(map[string]journaltest.File{"source.txt": {Mode: "100644", Data: []byte("source")}})
 	require.NoError(t, err)
-	ready, published, merges := false, 0, 0
+	ready, merged, published, merges := false, false, 0, 0
 	head := ""
 	git.SetHook(func(_ context.Context, method, target string, input any) (*githubapi.Response, error, bool) {
 		u, _ := url.Parse(target)
@@ -123,11 +124,14 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 				return nil, errors.New("publication has no persisted code branch"), true
 			}
 			published++
-			return journaltest.JSON(201, map[string]any{"number": 8, "html_url": "https://github.com/acme/mint/pull/8",
-				"head": map[string]string{"sha": head}, "draft": true}), nil, true
+			return nil, githubapi.RequestError{}, true
 		case path == "/pulls/8" && method == "GET":
-			return journaltest.JSON(200, map[string]any{"number": 8, "state": "open", "draft": !ready, "mergeable_state": "clean",
-				"head": map[string]any{"sha": head, "ref": "mint/test", "repo": map[string]int{"id": 1}},
+			state := "open"
+			if merged {
+				state = "closed"
+			}
+			return journaltest.JSON(200, map[string]any{"number": 8, "state": state, "merged": merged, "merge_commit_sha": head, "draft": !ready, "mergeable_state": "clean",
+				"head": map[string]any{"sha": head, "ref": "mint/" + journal.RunKey("example:issue-to-pr:3"), "repo": map[string]int{"id": 1}},
 				"base": map[string]any{"ref": "main", "repo": map[string]int{"id": 1}}}), nil, true
 		case strings.HasSuffix(path, "/reviews"):
 			return journaltest.JSON(200, []any{map[string]any{"id": 12, "user": map[string]int{"id": 7},
@@ -140,7 +144,8 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 		case method == "PUT" && path == "/pulls/8/merge":
 			require.Equal(t, head, input.(map[string]string)["sha"])
 			merges++
-			return journaltest.JSON(200, map[string]any{"merged": true, "sha": head}), nil, true
+			merged = true
+			return nil, githubapi.RequestError{}, true
 		}
 		return nil, nil, false
 	})
@@ -160,6 +165,10 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 		Bindings: map[string]ProjectBinding{"example": {Source: reader, Journal: log, API: git, Integration: gate}}}
 	options.Runner = workflowRunner(func(ctx context.Context, request flow.AgentRequest) (*a2a.Message, error) {
 		calls = append(calls, request.Name)
+		if request.Name == "analyst" {
+			require.Contains(t, request.Prompt, "implement")
+			require.Contains(t, request.Prompt, "task")
+		}
 		payload := handoff.Payload{SchemaVersion: handoff.SchemaVersion, Kind: request.ExpectedKind, Summary: "Completed."}
 		var arguments map[string]any
 		tool := core.ToolRead
@@ -188,10 +197,21 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 		return request.Broker.Finish(request.Binding, request.Name+"-result", encoded, request.ExpectedKind, handoff.NewValidator())
 	})
 	job := Job{Key: "example:issue-to-pr:3", Project: "example", Flow: "issue-to-pr",
-		Event: core.Event{Source: "github", Verified: true, Thread: core.ThreadRef{Source: "github", Key: "3"}}}
+		Event: core.Event{ID: "reconcile:claimed", Source: "github", Verified: true, Thread: core.ThreadRef{Source: "github", Key: "3"}}}
+	initial, err := reader.DefaultSnapshot(t.Context())
+	require.NoError(t, err)
+	_, err = log.Claim(t.Context(), journal.RunKey(job.Key), initial.Head, 3, job.Flow, options.ConfigDigest)
+	require.NoError(t, err)
 	worker, err := NewWorkflows(options)
 	require.NoError(t, err)
 	status, err := worker.Run(t.Context(), job)
+	require.ErrorIs(t, err, flow.ErrRetry)
+	require.Equal(t, "retry", status)
+	require.Equal(t, 1, published)
+	time.Sleep(1100 * time.Millisecond)
+	worker, err = NewWorkflows(options)
+	require.NoError(t, err)
+	status, err = worker.Run(t.Context(), job)
 	require.NoError(t, err)
 	require.Equal(t, "input_required", status)
 	require.Equal(t, []string{"analyst", "coder"}, calls)
@@ -203,6 +223,13 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	require.NotContains(t, string(record.Checkpoint), options.StateDirectory)
 	ready = true
 	recovered, err := NewWorkflows(options)
+	require.NoError(t, err)
+	status, err = recovered.Run(t.Context(), job)
+	require.ErrorIs(t, err, flow.ErrRetry)
+	require.Equal(t, "retry", status)
+	require.Equal(t, 1, merges)
+	time.Sleep(1100 * time.Millisecond)
+	recovered, err = NewWorkflows(options)
 	require.NoError(t, err)
 	status, err = recovered.Run(t.Context(), job)
 	require.NoError(t, err)

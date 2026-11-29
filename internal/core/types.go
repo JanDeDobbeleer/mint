@@ -124,3 +124,22 @@ type ErrRateLimited struct{ RetryAfter time.Duration }
 func (e ErrRateLimited) Error() string {
 	return fmt.Sprintf("rate limited; retry after %s", e.RetryAfter)
 }
+
+func (e ErrRateLimited) RetryDelay() (time.Duration, bool) {
+	return max(e.RetryAfter, 0), true
+}
+
+// RetryDelay identifies explicitly transient failures without exposing their details.
+func RetryDelay(err error) (time.Duration, bool) {
+	var fatal interface{ NonRetryable() }
+	if errors.As(err, &fatal) {
+		return 0, false
+	}
+	var retryable interface {
+		RetryDelay() (time.Duration, bool)
+	}
+	if errors.As(err, &retryable) {
+		return retryable.RetryDelay()
+	}
+	return 0, false
+}

@@ -30,6 +30,7 @@ const maxStages = 128
 const maxRunArtifacts = 16 << 20
 
 var ErrInputRequired = errors.New("offline flow needs approved dependencies or additional operator input")
+var ErrRetry = errors.New("durable flow requires a retry")
 
 func AgentNames(cfg *config.Config, flowName string) ([]string, error) {
 	graph, exists := cfg.Flows[flowName]
@@ -138,18 +139,21 @@ type Step struct {
 type Result struct {
 	AgentSession string               `json:"agentSession,omitempty"`
 	WaitSince    map[string]time.Time `json:"waitSince,omitempty"`
+	RetryAt      *time.Time           `json:"retryAt,omitempty"`
 	Task         *a2a.Task            `json:"task"`
 	Attempts     map[string]int       `json:"attempts"`
 	Retries      map[string]int       `json:"retries"`
 	Run          string               `json:"run"`
 	Workspace    string               `json:"workspace"`
 	Stage        string               `json:"stage"`
+	RetryStage   string               `json:"retryStage,omitempty"`
 	Project      string               `json:"project"`
 	Flow         string               `json:"flow"`
 	Prompt       string               `json:"prompt"`
 	Steps        []Step               `json:"steps"`
 	DeniedPaths  []string             `json:"deniedPaths"`
 	Sequence     uint64               `json:"sequence"`
+	RetryCount   int                  `json:"retryCount,omitempty"`
 }
 
 type Engine struct {
@@ -330,6 +334,10 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			checkpoint.Result.Task.Status.State.Terminal() {
 			return nil, errors.New("resume checkpoint has an invalid or completed run binding")
 		}
+		if checkpoint.Result.RetryCount < 0 || checkpoint.Result.RetryCount > 32 ||
+			(checkpoint.Result.RetryAt != nil && (checkpoint.Result.RetryCount == 0 || checkpoint.Result.RetryStage != checkpoint.Result.Stage)) {
+			return nil, errors.New("resume checkpoint has an invalid retry schedule")
+		}
 		if options.Run != "" && checkpoint.Result.Run != options.Run {
 			return nil, errors.New("resume checkpoint belongs to a different claimed run")
 		}
@@ -441,7 +449,7 @@ func (e *Engine) Probe(ctx context.Context, probe func(context.Context, AgentReq
 			expected = handoff.KindReview
 		}
 		err = probe(ctx, AgentRequest{Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name, StateDirectory: state})
-		_ = b.Close()
+		err = errors.Join(err, b.Close(), os.RemoveAll(state))
 		if err != nil {
 			return err
 		}
@@ -565,6 +573,21 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	if e.resume != nil {
 		e.result = e.resume.Result
 		e.start = e.result.Stage
+		if e.result.RetryAt != nil && time.Until(*e.result.RetryAt) > 0 {
+			return e.result, fmt.Errorf("%w: %w", ErrRetry, core.ErrRateLimited{RetryAfter: time.Until(*e.result.RetryAt)})
+		}
+		e.result.RetryAt = nil
+		stage := e.flow.Stages[e.start]
+		if e.result.Task.Status.State == a2a.TaskStateWorking &&
+			(stage.Wait != "" || (stage.Action != "" && stage.Action != "checks")) {
+			attempt := e.result.Attempts[e.start]
+			completed := slices.ContainsFunc(e.result.Steps, func(step Step) bool {
+				return step.Stage == e.start && step.Attempt == attempt
+			})
+			if attempt > 0 && !completed {
+				e.result.Attempts[e.start]--
+			}
+		}
 		e.result.Task.Status.State = a2a.TaskStateWorking
 	}
 	attempts := e.result.Attempts
@@ -647,6 +670,19 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 				}
 				return e.finish(a2a.TaskStateCanceled, ctx.Err())
 			}
+			if e.options.Durable && (stage.Wait != "" || (stage.Action != "" && stage.Action != "checks")) {
+				if requested, retryable := core.RetryDelay(err); retryable {
+					attempts[stageName]--
+					if e.result.RetryStage != stageName {
+						e.result.RetryStage, e.result.RetryCount = stageName, 0
+					}
+					e.result.RetryCount = min(e.result.RetryCount+1, 32)
+					delay := min(time.Second<<min(e.result.RetryCount-1, 11), 30*time.Minute)
+					until := time.Now().UTC().Add(max(delay, requested))
+					e.result.RetryAt = &until
+					return e.finish(a2a.TaskStateInputRequired, fmt.Errorf("%w: %w", ErrRetry, err))
+				}
+			}
 			if stage.OnFail != nil && stage.OnFail.Retry != "" && retries[stageName] < stage.OnFail.Max {
 				retries[stageName]++
 				stageName = stage.OnFail.Retry
@@ -661,6 +697,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 			}
 			return e.finish(a2a.TaskStateFailed, err)
 		}
+		e.result.RetryAt, e.result.RetryStage, e.result.RetryCount = nil, "", 0
 		stageName = stage.Next
 		if stageName != "" {
 			e.result.Stage = stageName

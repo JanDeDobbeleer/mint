@@ -26,7 +26,7 @@ func encoded(value any) *githubapi.Response {
 func TestMergePinsHeadAndRejectsStaleApprovalUnknownChecksOrMovedHead(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	other := strings.Repeat("b", 40)
-	for _, invalid := range []string{"", "approval", "checks", "moved", "dismissed", "identity"} {
+	for _, invalid := range []string{"", "approval", "checks", "moved", "dismissed", "identity", "second-read"} {
 		t.Run(invalid, func(t *testing.T) {
 			reads, writes := 0, 0
 			project := config.Project{Repo: "github.com/owner/repo", RepositoryID: 9,
@@ -43,6 +43,9 @@ func TestMergePinsHeadAndRejectsStaleApprovalUnknownChecksOrMovedHead(t *testing
 					return encoded(map[string]any{"merged": true, "sha": other}), nil
 				case strings.HasSuffix(path, "/pulls/3"):
 					reads++
+					if invalid == "second-read" && reads > 1 {
+						return nil, githubapi.APIError{Status: 503}
+					}
 					current, repoID := head, 9
 					if invalid == "moved" && reads > 1 {
 						current = other
@@ -82,6 +85,11 @@ func TestMergePinsHeadAndRejectsStaleApprovalUnknownChecksOrMovedHead(t *testing
 			if invalid == "" {
 				if err != nil || result != other || writes != 1 {
 					t.Fatal("approved current head did not merge")
+				}
+			} else if invalid == "second-read" {
+				var apiErr githubapi.APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != 503 || writes != 0 {
+					t.Fatal("merge concealed a transient final-read failure")
 				}
 			} else if !errors.Is(err, ErrNotReady) || writes != 0 {
 				t.Fatal("merge passed a stale, unknown or mismatched gate")

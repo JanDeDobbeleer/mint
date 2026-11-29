@@ -69,6 +69,7 @@ type API interface {
 type CredentialCleanupError struct{}
 
 func (CredentialCleanupError) Error() string { return "scoped GitHub credential cleanup failed" }
+func (CredentialCleanupError) NonRetryable() {}
 
 func NewWithSource(repository string, source CredentialSource, directory string, key core.Secret) (*Client, error) {
 	if source == nil {
@@ -108,6 +109,15 @@ type Metrics struct {
 type APIError struct{ Status int }
 
 func (e APIError) Error() string { return fmt.Sprintf("GitHub API returned HTTP %d", e.Status) }
+
+func (e APIError) RetryDelay() (time.Duration, bool) {
+	return 0, e.Status == http.StatusRequestTimeout || e.Status >= 500 && e.Status <= 599
+}
+
+type RequestError struct{}
+
+func (RequestError) Error() string                     { return "authenticated GitHub request failed" }
+func (RequestError) RetryDelay() (time.Duration, bool) { return 0, true }
 
 // New copies the token and optional 32-byte vault-derived cache key.
 // The cache directory is operator-owned storage outside all workload/controller grants.
@@ -280,7 +290,10 @@ func (c *Client) Request(ctx context.Context, method, target string, input any) 
 		c.nextWrite = c.now().Add(time.Second)
 	}
 	if err != nil {
-		return nil, errors.New("authenticated GitHub request failed")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, RequestError{}
 	}
 	defer func() { _ = response.Body.Close() }()
 	c.recordRate(response.Header)

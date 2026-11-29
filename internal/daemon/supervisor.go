@@ -199,6 +199,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	active := make(map[string]Job)
 	cancellations := make(map[string]context.CancelFunc)
 	parked := make(map[string]Job)
+	retryAt := make(map[string]time.Time)
+	retryDelay := make(map[string]time.Duration)
 	blocked := make(map[string]bool)
 	projects, repositories, runtimes := make(map[string]int), make(map[string]int), make(map[string]int)
 	var pending []Job
@@ -314,6 +316,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				for key, current := range parked {
 					if current.Project == job.Project && current.Event.Thread == job.Event.Thread {
 						delete(parked, key)
+						delete(retryAt, key)
+						delete(retryDelay, key)
 						s.set(current, "stopped")
 					}
 				}
@@ -323,6 +327,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				delete(blocked, thread)
 			}
 			if blocked[thread] {
+				continue
+			}
+			if current, waiting := parked[job.Key]; waiting && !retryAt[job.Key].IsZero() {
+				if job.Run == "" {
+					job.Run = current.Run
+				}
+				parked[job.Key] = job
 				continue
 			}
 			if err := enqueue(job); err != nil {
@@ -345,8 +356,33 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 			s.set(finished.job, finished.state)
 			s.report(finished.job.Project, finished.err)
+			if finished.state != "retry" {
+				delete(retryAt, finished.job.Key)
+				delete(retryDelay, finished.job.Key)
+			}
 			if finished.state == "input_required" || finished.state == "retry" {
-				if slices.ContainsFunc(pending, func(job Job) bool { return job.Key == finished.job.Key }) {
+				if finished.state == "retry" {
+					pending = slices.DeleteFunc(pending, func(job Job) bool {
+						if job.Key != finished.job.Key {
+							return false
+						}
+						if job.Run == "" {
+							job.Run = finished.job.Run
+						}
+						finished.job = job
+						return true
+					})
+					delay := s.options.PollEvery
+					if previous := retryDelay[finished.job.Key]; previous > 0 {
+						delay = min(previous, 15*time.Minute) * 2
+					}
+					delay = min(delay, 30*time.Minute)
+					if requested, ok := core.RetryDelay(finished.err); ok {
+						delay = max(delay, requested)
+					}
+					retryDelay[finished.job.Key] = min(delay, 30*time.Minute)
+					retryAt[finished.job.Key] = time.Now().Add(delay)
+				} else if slices.ContainsFunc(pending, func(job Job) bool { return job.Key == finished.job.Key }) {
 					continue
 				}
 				if len(pending)+len(parked) >= pendingBudget {
@@ -373,7 +409,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 			lastTick = now
 			for key, job := range parked {
+				if retryAt[key].After(now) {
+					continue
+				}
 				delete(parked, key)
+				delete(retryAt, key)
 				if err := enqueue(job); err != nil {
 					fatal = err
 					cancel()

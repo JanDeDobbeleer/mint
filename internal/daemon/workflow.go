@@ -128,7 +128,15 @@ func stageFiles(files map[string]source.File) (string, error) {
 	return directory, nil
 }
 
-func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
+func sourceRetryState(err error) string {
+	var fatal interface{ NonRetryable() }
+	if errors.As(err, &fatal) {
+		return "attention"
+	}
+	return "retry"
+}
+
+func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resultErr error) {
 	binding, exists := w.options.Bindings[job.Project]
 	if !exists || !job.Event.Verified || (job.Event.Source != "github" && job.Event.Source != "cron") {
 		return "failed", errors.New("workflow requires a verified configured source")
@@ -145,10 +153,11 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 	if run == "" {
 		run = journal.RunKey(job.Key)
 	}
+	var currentThread core.Event
 	if issue > 0 {
 		current, err := binding.Source.Thread(ctx, int(issue))
 		if err != nil {
-			return "retry", err
+			return sourceRetryState(err), err
 		}
 		if current.Attrs["state"] != "open" {
 			return "stopped", nil
@@ -158,12 +167,13 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 			slices.Contains(labels, "mint:stop") || slices.Contains(labels, "mint:hold") {
 			return "stopped", nil
 		}
+		currentThread = current
 	}
 	record, err := binding.Journal.Load(ctx, run, issue, w.options.ConfigDigest)
 	if errors.Is(err, journal.ErrNotFound) {
 		initial, readErr := binding.Source.DefaultSnapshot(ctx)
 		if readErr != nil {
-			return "retry", readErr
+			return sourceRetryState(readErr), readErr
 		}
 		record, err = binding.Journal.Claim(ctx, run, initial.Head, issue, job.Flow, w.options.ConfigDigest)
 		if errors.Is(err, journal.ErrClaimed) || errors.Is(err, journal.ErrCommitted) {
@@ -171,6 +181,9 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 		}
 	}
 	if err != nil {
+		if _, retryable := core.RetryDelay(err); retryable {
+			return sourceRetryState(err), err
+		}
 		return "attention", err
 	}
 	if record.State.Stage == "done" {
@@ -182,15 +195,35 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 		}
 		record, err = binding.Journal.Takeover(ctx, record)
 		if err != nil {
-			return "retry", err
+			return sourceRetryState(err), err
 		}
 	}
 	record, err = binding.Journal.Renew(ctx, record)
 	if err != nil {
-		return "retry", err
+		return sourceRetryState(err), err
 	}
 	codeHead, baseHead := record.Head, record.State.Base
 	checkpointBytes := slices.Clone(record.Checkpoint)
+	if len(checkpointBytes) == 0 && issue == 0 && strings.HasPrefix(job.Event.ID, "reconcile:") {
+		return "attention", errors.New("scheduled run lost its trigger before its first checkpoint")
+	}
+	if len(checkpointBytes) == 0 && issue > 0 && strings.HasPrefix(job.Event.ID, "reconcile:") {
+		jobs, err := Route(w.options.Config, job.Project, currentThread)
+		if err != nil {
+			return "attention", err
+		}
+		found := false
+		for _, current := range jobs {
+			if current.Flow == job.Flow {
+				job.Event, job.Trust = current.Event, current.Trust
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "stopped", nil
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var recordMu sync.Mutex
@@ -225,22 +258,35 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 	}()
 	files, err := binding.Source.Files(ctx, codeHead)
 	if err != nil {
-		return "retry", err
+		return sourceRetryState(err), err
 	}
 	baseline, err := binding.Source.Files(ctx, baseHead)
 	if err != nil {
+		if _, retryable := core.RetryDelay(err); retryable {
+			return "retry", err
+		}
 		return "attention", err
 	}
 	workspace, err := stageFiles(files)
 	if err != nil {
 		return "failed", err
 	}
-	defer func() { _ = os.RemoveAll(workspace) }()
+	defer func() {
+		if err := os.RemoveAll(workspace); err != nil {
+			resultState = "attention"
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove offline workspace: %w", err))
+		}
+	}()
 	controller, err := os.MkdirTemp(w.options.StateDirectory, "controller-")
 	if err != nil {
 		return "failed", errors.New("cannot allocate isolated controller storage")
 	}
-	defer func() { _ = os.RemoveAll(controller) }()
+	defer func() {
+		if err := os.RemoveAll(controller); err != nil {
+			resultState = "attention"
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove controller storage: %w", err))
+		}
+	}()
 	if w.options.Prepare != nil {
 		if err := w.options.Prepare(ctx, job.Project, baseline, workspace); err != nil {
 			return "input_required", err
@@ -378,13 +424,22 @@ func (w *Workflows) Run(ctx context.Context, job Job) (string, error) {
 	result, runErr := engine.Run(ctx)
 	select {
 	case err := <-heartbeatErr:
+		if _, retryable := core.RetryDelay(err); retryable {
+			return "retry", err
+		}
 		return "attention", err
 	default:
 	}
 	if failedPersistence {
+		if _, retryable := core.RetryDelay(persistenceErr); retryable {
+			return "retry", fmt.Errorf("workflow checkpoint failed: %w", persistenceErr)
+		}
 		return "attention", fmt.Errorf("workflow checkpoint failed: %w", persistenceErr)
 	}
 	if result != nil && result.Task.Status.State == a2a.TaskStateInputRequired {
+		if errors.Is(runErr, flow.ErrRetry) {
+			return "retry", runErr
+		}
 		if errors.Is(runErr, flow.ErrInputRequired) {
 			runErr = nil
 		}

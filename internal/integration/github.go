@@ -248,7 +248,10 @@ func (g *GitHub) Eligible(ctx context.Context, number int, expected string) (Pul
 		}
 	}
 	current, err := g.pull(ctx, number)
-	if err != nil || current.Head != pull.Head || current.Base != pull.Base {
+	if err != nil {
+		return Pull{}, err
+	}
+	if current.Head != pull.Head || current.Base != pull.Base {
 		return Pull{}, ErrNotReady
 	}
 	return pull, nil
