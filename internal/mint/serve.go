@@ -308,14 +308,11 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 			if _, exists := cfg.Flows[record.State.Flow]; !exists {
 				return errors.New("durable run refers to an unavailable configured flow")
 			}
-			key := project + ":" + record.State.Flow + ":" + record.State.Issue
-			eventSource := "github"
-			if record.State.Issue == "0" {
-				key, eventSource = project+":"+record.State.Flow+":"+record.State.Run, "cron"
+			job, err := recoveryJob(project, record)
+			if err != nil {
+				return err
 			}
-			initial = append(initial, daemon.Job{Key: key, Run: record.State.Run, Project: project, Flow: record.State.Flow,
-				Event: core.Event{ID: "reconcile:" + record.State.Run, Source: eventSource, Verified: true,
-					Thread: core.ThreadRef{Source: eventSource, Key: record.State.Issue}}})
+			initial = append(initial, job)
 		}
 	}
 	supervisor, err := daemon.New(daemon.Options{Config: cfg, Worker: worker, Sources: providers, Initial: initial,
@@ -349,6 +346,24 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		return err
 	}
 	return supervisor.Run(ctx)
+}
+
+func recoveryJob(project string, record journal.Record) (daemon.Job, error) {
+	key := project + ":" + record.State.Flow + ":" + record.State.Issue
+	eventSource := "github"
+	if record.State.Issue == "0" {
+		eventSource = "cron"
+		key = project + ":" + record.State.Flow + ":" + record.State.Run
+		if record.State.ScheduledAt != "" {
+			key = project + ":" + record.State.Flow + ":" + record.State.ScheduledAt
+			if journal.RunKey(key) != record.State.Run {
+				return daemon.Job{}, errors.New("scheduled run trigger does not match its signed claim")
+			}
+		}
+	}
+	return daemon.Job{Key: key, Run: record.State.Run, Project: project, Flow: record.State.Flow,
+		Event: core.Event{ID: "reconcile:" + record.State.Run, Source: eventSource, Verified: true,
+			Thread: core.ThreadRef{Source: eventSource, Key: record.State.Issue}}}, nil
 }
 
 func stageDependencies(workspace string, resolved *environment.Resolved) error {
