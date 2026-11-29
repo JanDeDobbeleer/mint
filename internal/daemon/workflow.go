@@ -83,7 +83,13 @@ func snapshotFiles(files map[string]source.File) map[string]flow.File {
 	return result
 }
 
+var errWorkspaceCleanup = errors.New("cannot clean up incomplete offline workspace")
+
 func stageFiles(files map[string]source.File) (string, error) {
+	return stageFilesWithCleanup(files, os.RemoveAll)
+}
+
+func stageFilesWithCleanup(files map[string]source.File, remove func(string) error) (path string, resultErr error) {
 	directory, err := os.MkdirTemp("", "mint-workspace-")
 	if err != nil {
 		return "", errors.New("cannot allocate private offline workspace")
@@ -91,7 +97,9 @@ func stageFiles(files map[string]source.File) (string, error) {
 	ok := false
 	defer func() {
 		if !ok {
-			_ = os.RemoveAll(directory)
+			if err := remove(directory); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("%w: %s: %w", errWorkspaceCleanup, directory, err))
+			}
 		}
 	}()
 	root, err := os.OpenRoot(directory)
@@ -287,6 +295,9 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	}
 	workspace, err := stageFiles(files)
 	if err != nil {
+		if errors.Is(err, errWorkspaceCleanup) {
+			return "attention", err
+		}
 		return "failed", err
 	}
 	defer func() {
