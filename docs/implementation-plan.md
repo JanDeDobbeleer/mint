@@ -187,7 +187,8 @@ compilers.
 
 ## M3b. MXC offline execution boundary
 
-**Status: design only.** Source review is in S11; no executor/helper/backend certification has run.
+**Status: local slice implemented.** S12 records the confined Windows ARM64 WSLC certification.
+Other backend profiles, release packaging and CI asset inventory remain unfinished.
 M3's reference YAML and existing Copilot/Docker compilers are historical compatibility paths, not MXC configuration.
 The daemon must not register the legacy Docker compiler as a backend.
 Update that schema and its tested example together when implementing this milestone.
@@ -233,7 +234,8 @@ The interactive launcher keeps its existing environment, args, config/token form
 ## M3c. Broker-only agent controllers and structured handoffs
 
 **Prerequisite**: M3 config/core interfaces and the S12 controller spike. Independent of M3b's backend implementation;
-integrated execution requires both. **Status: design only**, not a working SDK or protocol integration.
+integrated execution requires both. **Status: local slice implemented**, including native custom-only controller
+probes and canonical A2A validation. Automatic daemon integration remains later work.
 
 **Tasks**
 1. Pin the official Copilot Go SDK/runtime pair. Prove empty-mode, explicit custom-only tools, no config discovery,
@@ -352,6 +354,16 @@ on a Docker-free host. These are release gates for this profile, not claims sati
 ## M6. GitHub source, router, App identity, `mint serve`
 
 **Prerequisite**: M4. M5 is additionally required for projects selecting Linux-on-Windows WSLC.
+
+**Status: identity foundation implemented.** `internal/identity` signs RS256 JWTs using the standard library
+and accepts a vault-loaded private key, explicit issuer and installation ID. Installation tokens are narrowed
+to one numeric repository ID and a fixed orchestrator/push/merge permission set. Active same-scope operations
+share leases; tokens rotate before expiry and are revoked when the last lease finishes. Failed revocations stay
+owned for shutdown retries. Token generations support future conditional-request cache keys.
+Local HTTP fixtures cover scope expansion, redirects, malformed responses, expiry, concurrent minting,
+revocation retries and secret redaction. No live App permissions, bot identity or ruleset bypass is certified.
+Enrolment/configuration, CLI wiring, source polling, claims, reconciliation and `mint serve` are not implemented.
+The PAT-backed local flow and interactive launcher remain unchanged.
 
 **Goal**: the daemon reacts to GitHub activity end to end.
 
@@ -497,8 +509,9 @@ interactive launcher and version 1 compilers remain compatibility paths, not fal
 The local publisher uses a separately named fine-grained PAT and writes a signed GitHub state comment without host
 Git. Publication requires actual check success on the same snapshot; no merge authority is implemented. Local
 manual checkpoints are an explicit exception to the future automatic daemon's GitHub-only durable authority.
-App identity/claims, webhook polling, scheduling/reconciliation, approval/merge and environment provisioning remain
-unimplemented M4+ work. See S12 for actual runtime/controller probes and backend enablement gates.
+The App token provider foundation is implemented but not wired into local runs. App enrolment/claims, webhook
+polling, scheduling/reconciliation, approval/merge and managed environment provisioning remain unimplemented
+M4+ work. See S12 for actual runtime/controller probes and backend enablement gates.
 
 Controller native capability probes pass for online readers and offline-tool coders without model calls.
 Protocol, broker, publication and checkpoint integration tests use fakes/local fixtures. The confined Windows ARM64
@@ -533,8 +546,10 @@ WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certi
 > the first source after GitHub is email over IMAP; secrets are never in
 > config files or flag values.
 >
-> **Next implementation slices when authorized:** finish host-specific backend certification, then the remaining M4
-> GitHub/App claims and reconciliation. M3b/M3c contracts, local flow routing and handoff validation are implemented.
+> **Next implementation slices when authorized:** add the conditional GitHub client and App enrolment/wiring,
+> then the remaining M4 claims and reconciliation. The selected Windows ARM64 WSLC profile is certified;
+> other hosts remain gated. M3b/M3c contracts, local flow routing, handoff validation and the App token
+> provider foundation are implemented.
 > M1/M2 are done; do not repeat their extraction. Keep the existing launcher behaviour and assertions.
 > Record which requests the actual host can enforce, not just which fields the schema accepts.
 >
