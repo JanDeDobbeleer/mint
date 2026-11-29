@@ -23,6 +23,7 @@ Usage:
   mint setup
   mint setup [options]
   mint creds add|list|rm [NAME]
+  mint run [OPTIONS]
   mint [COPILOT ARGUMENTS...]
 
 Credentials: 'mint creds --help' manages named credentials in the encrypted vault.
@@ -62,6 +63,9 @@ func Run(ctx context.Context, args []string, _ string, stdin io.Reader, stdout, 
 	}
 	if len(args) > 0 && args[0] == "creds" {
 		return runCreds(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "run" {
+		return runFlow(ctx, args[1:], stdin, stdout, stderr)
 	}
 	if err := copilot.CheckLaunchArgs(args); err != nil {
 		return err

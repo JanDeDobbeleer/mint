@@ -47,6 +47,7 @@ const (
 type FSPolicy struct {
 	ReadOnly  []string
 	ReadWrite []string
+	Denied    []string
 }
 
 // NetPolicy is a generic egress definition.

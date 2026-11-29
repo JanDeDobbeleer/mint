@@ -7,24 +7,32 @@ into [design.md](design.md). Unverified claims in the design are marked as such 
 
 Order: S0 (a short design-input review), S1 to S4 in parallel, then the rest as their milestones approach.
 
-## Status (updated after the documentation research)
+## Status (updated 2026-11-29 for offline execution and agent handoffs)
 
-All spikes except S7 now have documentation findings in `docs/spikes/`. Documentation hosts for docs.github.com,
+All spikes except S7 now have documentation findings in `docs/spikes/`. S12 is the active topology:
+online broker-only controllers, offline MXC command execution, A2A canonical handoffs and no Docker.
+S11's Go/Rust/backend findings remain useful; its online custom-proxy topology is superseded.
+S3/S4 Docker/proxy work is historical, not a daemon release gate.
+S11 used the published MXC v1.1.0 sources and the inspected main commit. S12 now records implementation,
+native controller probes and MXC command probes; backend enablement remains certification-gated.
+Earlier documentation hosts for docs.github.com,
 github.github.com, docs.docker.com, developers.facebook.com and others were blocked, so findings come from search
 excerpts and raw repository sources and carry VERIFIED / INFERRED / UNVERIFIED labels. What is left is hands-on.
 
 | Spike | Findings file | Decision recorded | Remaining |
 |---|---|---|---|
 | S0 prior art | `spikes/S0-prior-art.md` | 18 ideas adopted (design 5.5 to 5.8, 12, 13); gh-aw rejected as a platform | second pass on gh-aw "protected files" and agent-side emission once reachable |
-| S1/S2 Copilot CLI, ACP | `spikes/S1-S2-copilot-cli.md` | `-p` plus allowlist (no `--allow-all-tools` needed); Mint-chosen `--session-id`; sentinel `result.json`; ACP deferred | hands-on T1 to T11 |
-| S3 Docker | `spikes/S3-S4-docker-and-proxy.md` | `docker` CLI via `os/exec`; SDK deferred; `--internal` network plus Mint sidecar | Windows and Docker Desktop checklist |
-| S4 proxy | same | hybrid proxy (MITM only on credentialed hosts); prototype works on Linux against a fake upstream | real GitHub and Copilot traffic; Windows |
+| S1/S2 Copilot CLI, ACP | `spikes/S1-S2-copilot-cli.md` | historical launcher/session findings; daemon SDK/structured completion superseded by S12 | relevant launcher/session tests; controller gates in S12 |
+| S3 Docker (superseded) | `spikes/S3-S4-docker-and-proxy.md` | historical CLI/network research; no Docker runtime in current design | none for current daemon |
+| S4 proxy (superseded for daemon) | same | historical hybrid proxy prototype; no command-network proxy in active design | none for current daemon; broker validation in S12 |
 | S5 GitHub App identity and token minting | `spikes/S5-S6-S8-github-platform.md` | App for all roles (installation tokens narrowed per use, revoked after); native review approval; D-1 closed: the App is a `main` bypass actor, no agent ever holds a GitHub token | tests T1 to T17 |
 | S6 state comment | same | numeric-id author check plus HMAC with `seq`; 8 KB budget | codec prototype and property tests (code) |
 | S7 Windows host sandbox | none | none | hands-on only |
 | S8 `next` integration | same as S5 | merge commit of head SHAs; recheck heads | T13 dry run |
 | S9 sources | `spikes/S9-sources.md` | email over IMAP first, read-only then approval-gated; WhatsApp later via relay | IDLE/UIDVALIDITY on the real provider; Meta terms |
 | S10 Claude adapter | `spikes/S10-claude-adapter.md` | `Agent` interface hosts Claude unchanged; repo-config lockdown via flags and managed settings; host runtime refuses Claude | hands-on tests |
+| S11 MXC runtime and Go integration | `spikes/S11-mxc.md` | Go/Rust/helper/backend evidence; online whole-agent topology superseded | offline SDK/filesystem/resource/cleanup gates, read with S12 |
+| S12 offline execution and agent protocol | `spikes/S12-offline-execution-and-agent-protocol.md` | broker/controller/protocol tests and native reader/coder probes pass; confined ARM64 WSLC command/Go/network/IPC profile passes | other hosts/images, automatic GitHub/App recovery and environment provisioning; PSEC remains disabled after pipe-access failure |
 
 ---
 
@@ -50,6 +58,9 @@ paste pages), the Symphony SPEC.md, and the Itervox README. No installation or p
 
 ## S1. Copilot CLI headless behaviour
 
+Scope after S12: historical launcher/session research. The daemon uses a certified broker-only SDK controller
+and structured handoffs, not `-p` plus a workspace-written sentinel.
+
 **Questions** (verify against the installed version and docs.github.com Copilot CLI reference)
 - Exact flags for non-interactive runs (`-p`, `--allow-all-tools` or finer `--allow-tool`/`--deny-tool`), output
   formats, exit codes for success/failure/needs-input.
@@ -72,6 +83,9 @@ session ID, and resumes it for a second turn; written findings on each question.
 
 ## S2. Copilot ACP server
 
+Scope after S12: optional controller adapter. ACP client terminals do not prove internal shell is disabled;
+the initial choice is the Copilot Go SDK. A2A is the separate handoff model.
+
 **Questions**: is `copilot --acp` stable enough (public preview) to drive: new session, prompt, stop reason,
 `session/load` for resume, permission requests, tool events, usage? Settings are fixed at server start, so how do
 per-run policy and credentials work? Does it run inside the sandbox and the container?
@@ -84,6 +98,9 @@ event types.
 ---
 
 ## S3. Docker from Go on Windows, and forcing egress through the proxy
+
+Scope after revised S11: **superseded historical research, not an implementation or release gate**.
+The current daemon uses no Docker. Retain these findings for provenance; use S12 and the reusable parts of S11.
 
 **Questions**
 - `docker` CLI via `os/exec` versus the Docker SDK for Go. Windows named pipe handling, Docker Desktop and Podman Desktop
@@ -103,6 +120,9 @@ proves a direct `curl` to the internet fails while proxied access works, and cle
 ---
 
 ## S4. Injecting TLS proxy
+
+Scope after S12: historical only for daemon execution. Offline commands need no proxy/CA/credential injection;
+the online read broker is a separate typed API, not an opaque CONNECT tunnel.
 
 **Questions**
 - Go implementation of a forward proxy with per-session CA (stdlib `crypto/tls` + `httputil`, `CONNECT` handling,
@@ -157,6 +177,9 @@ have the operator approve it natively, merge into a protected `main` as a bypass
 
 ## S7. Windows host sandbox runtime, headless
 
+Scope after S11: existing interactive compatibility. The daemon's native Windows boundary is MXC and needs
+the separate S11 certification; this spike cannot authorize a fallback to the interactive runtime.
+
 **Questions**
 - Does the Copilot sandbox work unattended on Windows (no TTY), with per-run `COPILOT_HOME`, and with the current
   `checkSandboxCredentials` expectations (`allowLocalNetwork`, injectHosts)?
@@ -210,4 +233,4 @@ proxy (placeholder `ANTHROPIC_API_KEY`).
 
 - A short ADR per decision in `docs/adr/NNNN-title.md`.
 - An updated "Open questions" section in the design.
-- A list of commands and versions used so results are reproducible (Copilot CLI version, Docker Desktop version, OS).
+- A list of commands and versions used so results are reproducible (Copilot CLI, MXC commit/SDK/schema, WSL and OS).

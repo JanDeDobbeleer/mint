@@ -16,7 +16,7 @@ func (c *Config) Policy(sandbox string) (core.Policy, error) {
 	}
 	allowed, blocked := c.EffectiveNetwork(s.Network)
 	p := core.Policy{
-		Filesystem: core.FSPolicy{ReadOnly: s.Filesystem.ReadOnly, ReadWrite: s.Filesystem.ReadWrite},
+		Filesystem: core.FSPolicy{ReadOnly: s.Filesystem.ReadOnly, ReadWrite: s.Filesystem.ReadWrite, Denied: s.Filesystem.Denied},
 		Network:    core.NetPolicy{Bundles: s.Network.Bundles, AllowedHosts: allowed, BlockedHosts: blocked},
 		Limits: core.Limits{
 			CPUs:         s.Limits.CPUs,

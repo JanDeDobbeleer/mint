@@ -1,5 +1,9 @@
 # S1 and S2: Copilot CLI headless behaviour and ACP server (documentation research)
 
+**Scope update:** [S12](S12-offline-execution-and-agent-protocol.md) supersedes the daemon's prompt-flag/sentinel
+transport with broker-only online controllers and structured A2A handoffs. This file retains historical
+launcher/session/ACP findings; ACP support alone does not certify exclusive use of Mint's execution broker.
+
 Date: 2026-11-24. Method: documentation only, no CLI installed or run. Latest stable release seen: 1.0.114 (18 Nov);
 pre-releases 1.0.115-0..8 up to 23 Nov (<https://github.com/github/copilot-cli/releases>).
 

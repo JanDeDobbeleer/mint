@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const examplePath = "../../docs/mint.example.yaml"
+const examplePath = "../../docs/mint.legacy.example.yaml"
 
 func loadExample(t *testing.T) string {
 	t.Helper()
@@ -121,7 +121,7 @@ func TestUnknownKeysAreErrors(t *testing.T) {
 }
 
 func TestVersionIsRequiredAndChecked(t *testing.T) {
-	for _, text := range []string{"", "limits: {}\n", "version: 2\n", "version: 0\n"} {
+	for _, text := range []string{"", "limits: {}\n", "version: 3\n", "version: 0\n"} {
 		_, err := parse(t, text)
 		require.Error(t, err, text)
 	}

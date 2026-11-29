@@ -1,12 +1,21 @@
 # Mint daemon: design
 
-Status: draft v2 for implementation (incorporates the documentation research in [spikes/](spikes/)). Companion
+Status: draft v5 with an implemented local split-plane slice (`mint run`, Go controllers, Rust MXC helper,
+structured A2A handoffs and trusted draft publication). Backend enablement remains certification-gated;
+see [S12](spikes/S12-offline-execution-and-agent-protocol.md) and
+[S11-mxc.md](spikes/S11-mxc.md). Full daemon scheduling, App identity, approval and merge remain future milestones. Companion
 documents: [research-spikes.md](research-spikes.md) (status of each spike and the hands-on tests still required) and
 [implementation-plan.md](implementation-plan.md) (ordered milestones).
 
 Evidence labels used below: **[V]** verified in documentation, **[I]** inferred, **[U]** unverified and needing a
 hands-on test (tracked in the spike files). Several documentation hosts were blocked during research, so most facts
 come from excerpts or raw repository sources, not full pages.
+
+The explicit local `mint run` command additionally retains signed, configuration/workspace-bound manual checkpoints
+for nonterminal nonpublishing flows. Resume restores replay/budget state and starts fresh isolated controllers,
+not an ambient SDK session. This is a deliberate local workflow mode, not a replacement for the automatic daemon's
+GitHub authority. Its optional draft publisher uses a named fine-grained PAT; the App-token lifecycle below is
+still the target for the long-running daemon.
 
 ## 1. Purpose
 
@@ -16,13 +25,17 @@ the current repository. This design extends Mint with a long-running daemon (`mi
 1. Listens for work (GitHub issues and PR events now; email next, WhatsApp later; schedules).
 2. Maps each piece of work to a **project** and a **flow** (analyze, implement, simplify, verify, publish, review loop,
    merge).
-3. Runs each agent stage in an isolated **runtime**: a Docker container by default, or the Copilot CLI sandbox on the
-   Windows host when the work needs Windows.
-4. Gives agents only narrowly scoped, short-lived credentials, injected by a Mint-owned proxy, and applies external
-   writes itself after validating them.
-5. Treats GitHub as the only durable state: the daemon is restartable at any moment.
+3. Keeps model calls online, but runs **every shell/build/test command inside an offline MXC boundary**.
+   Analysts can read/fetch through Mint but cannot execute commands or edit the workspace.
+   Coders can edit and request offline commands, but cannot fetch.
+   Docker and Docker Desktop are not dependencies or fallbacks.
+4. Keeps all credentials outside command boundaries, mints narrowly scoped tokens for trusted actions, and applies
+   external writes itself after validating them. Provider authentication and network reads belong to the control plane.
+5. Treats GitHub as the only durable workflow state: local workspaces and resource-ownership records are recoverable,
+   and the daemon is restartable at any moment.
 
-The interactive `mint` command keeps working unchanged. Mint always runs its own runners; GitHub Actions-hosted
+Mint stays in Go; a small Rust helper embeds MXC's public SDK. This is not a full rewrite.
+The interactive `mint` command and `mint setup` keep working unchanged. Mint always runs its own runners; GitHub Actions-hosted
 execution and GitHub Agentic Workflows are out of scope.
 
 ### Non-goals (for now)
@@ -30,25 +43,29 @@ execution and GitHub Agentic Workflows are out of scope.
 - Running on GitHub Actions or adopting GitHub Agentic Workflows. Mint owns its runners and execution.
 - Replacing the interactive launcher.
 - Windows containers, Kubernetes, or remote worker fleets (SSH workers).
+- Docker runtime/daemon, Docker Desktop, and executing repository Dockerfiles.
 - Implementing email, WhatsApp, or Claude adapters in the first milestones. The engine must allow them.
 - Hosting a web UI. A read-only status command is enough.
 
 ## 2. Principles
 
-1. **Two authorities.** The *repo* owns the environment and the task: `.mint/Dockerfile`, `.mint/workflow.md` and
+1. **Two authorities.** The *repo* describes the environment and the task: optional `.mint/environment.yaml`, `.mint/workflow.md` and
    `.mint/prompts/` (prompts, default check commands). The *operator* owns trust: projects, sender mappings, egress,
-   sandbox profiles, runtime choice, merge authority, hooks, credential names. A repo can never loosen operator policy.
+   sandbox profiles, runtime/backend choice, approved installed toolchains or image artifacts, merge authority, hooks,
+   credential names. Native MXC does not execute repository bootstrap commands on the host.
+   A repo can never loosen operator policy.
    Hooks are operator configuration and are never read from the repo.
 2. **Read repo-owned files from the default branch, never from an agent's workspace.** Otherwise a session can edit
-   `.mint/Dockerfile` and get its own change built and run. Changes take effect after merge. A changed Dockerfile hash
-   needs one-time operator approval.
+   `.mint/environment.yaml` and get its own change fetched and run. Changes take effect after merge.
+   A changed environment specification or artifact digest needs one-time operator approval.
 3. **All inbound content is untrusted data.** Issue bodies, PR comments, emails, chat messages are sanitized and
    quoted into prompts (section 5.8), never treated as instructions. Trust comes from the *verified sender identity*.
-4. **Secrets are a type, not a string.** Never in config files, argv, logs, or child environments. Held in memory
-   after a single unlock at daemon start.
+4. **Secrets are a type, not a string.** Never in config files, argv or logs. GitHub credentials never enter agent
+   environments. Provider authentication belongs only to the controller; commands and the MXC helper receive no
+   credentials. Held in memory after a single unlock at daemon start.
 5. **The core knows nothing about agents, sources, or runtimes.** It sees interfaces and registries. Each plugin can
    be deleted without touching the core. Copilot specifics live in `internal/agent/copilot` and
-   `internal/runtime/hostsandbox` only.
+   `internal/runtime/hostsandbox` only. MXC specifics live in `internal/runtime/mxc` and the Rust helper.
 6. **Fail closed.** Every runtime and agent has a preflight. Any doubt aborts the launch. A checker that errors counts
    as *unknown*, never as clean.
 7. **GitHub is the system of record.** No run database. The daemon rebuilds its view from GitHub on every start.
@@ -56,22 +73,31 @@ execution and GitHub Agentic Workflows are out of scope.
    deterministic actions run by Mint. The agent never performs external writes (section 5.7).
 9. **Idempotent, checkpointed stages.** A crash re-runs the current stage from the last pushed state.
 10. **Every extension point ships a conformance test suite** so new sources, agents, and runtimes prove the contract.
-11. **Do not rely on an agent CLI's own sandbox for the container boundary.** The container (or, on Windows host runs,
-    the Copilot sandbox plus trust gates) is the boundary.
+11. **Separate reading from execution.** Online controllers expose only Mint-owned tools, not built-in shell,
+    hooks, LSPs or arbitrary plugins. Every execution tool delegates to offline MXC. Role permissions are checked
+    by Mint on every call; instructions and an agent's own permissions are not the boundary.
+    The existing Copilot host-sandbox wrapper remains the interactive path, not the daemon default.
+12. **Structured handoffs are data, not authority.** Mint validates versioned A2A payloads, identities,
+    artifact references and workspace revisions before routing. Agents cannot grant each other capabilities.
 
 ## 3. Decisions log
 
 | Decision | Reason |
 |---|---|
-| Docker container is the default session boundary; Copilot sandbox is the Windows-host option | One boundary independent of the agent CLI. |
+| MXC is the offline command backend; select a certified concrete backend, with no silent downgrade | Contains every shell/build/test process and descendant. The online model/controller is separate and has only Mint's tools (S12). |
+| Keep Go orchestration; embed the public Rust SDK in a small trusted `mint-mxc` helper | Go can invoke executors or native exports. The C ABI is not stable externally; a helper avoids cgo/ABI coupling and plaintext executor credential files. No complete rewrite is needed. |
+| No Docker fallback; isolated WSLC commands with persistent workspace/cache, controller-owned session home | Published v1.1.0 already supports deny/deny/deny isolation. Online custom-proxy networking and its gateway tar are not needed (S12 supersedes that part of S11). |
+| Binary agent tool-network option: enabled readers cannot execute/write; disabled writers may request offline execution | Model access stays on the control plane for both roles. Runtime networking is always disabled, not a user-overridable profile. |
+| A2A canonical task/message/artifact model, with a versioned Mint JSON payload | Standardizes handoffs without building an agent mesh; Mint routes and authorizes every exchange. ACP is optional client-agent integration, not the handoff protocol (S12). |
+| Copilot Go SDK custom-only controller tools, subject to capability certification | Empty mode and explicit tool filters are documented; no production fallback to a CLI with internal shell or startup hooks (S12). |
 | **A GitHub App (a personal App installed only on the operator's repos) is the identity for all roles**; installation tokens are minted per use, narrowed to one repo and minimal permissions, and revoked afterwards | Short-lived, per-repo scoped tokens (no PAT expiry to manage, per-run revocation); commits and PRs are authored by the bot, so the operator can use GitHub's native review and Approve, and Mint recognises its own events by identity. The App's private key lives only in the vault. |
 | No run store; PR state comment + branch name + commit trailers | The trigger always results in a PR, so GitHub already holds the record. |
 | Copilot session ID is chosen by Mint (`--session-id <uuid>`), stored in the state comment before launch; resume is primary, context reconstruction the fallback | Documented flag [V]; removes ID discovery. |
 | Credentials never in config; encrypted vault unlocked once; secret values are never accepted as flag values | Flags choose a *source* (prompt, stdin); values in argv leak via process lists and history. |
-| Credential injection by a Mint-owned proxy in a sidecar container, not by the agent CLI | Backend-independent. Copilot has `injectHosts`; Claude Code has no equivalent. |
-| **Mint pushes, the agent never does** (not configurable): the agent commits locally, Mint validates the diff, then pushes with the push credential from the host side | Closes the "agent token can write directly" gap found in the prior-art review; the container holds no GitHub credential at all. Agent-side pushing (`push: agent`) is deferred until short-lived, per-repo minted tokens exist (a GitHub App would bring that back); until then PATs are too long-lived to hand to an agent. |
-| Docker is driven through the `docker` CLI via `os/exec` behind an interface; the Go SDK is deferred | `github.com/docker/docker` is deprecated; `moby/moby/client` is v0.x, pre-1.0, adds ~78 packages and ~8 MB [V]. |
-| Hybrid TLS proxy: MITM and credential injection only on credentialed hosts, opaque CONNECT tunnels for other allowed hosts | Smallest interception surface. Prototype worked with git, gh, node, curl (S4). |
+| Mint owns a typed read/fetch broker, not a command-egress proxy | Analysts receive inert scoped data. Arbitrary authenticated URLs, scripts and host package-manager commands are not read operations. |
+| **Mint pushes, the agent never does** (not configurable): the agent commits locally, Mint validates the diff, then pushes with the push credential from the host side | The boundary holds no GitHub credential, including short-lived App tokens. Publishing uses trusted Git configuration without workspace hooks or filters. |
+| Environment provisioning stages approved image/rootfs artifacts without Docker | WSLC imports image/rootfs archives. Gateway tars ship with MXC and build without Docker. Toolchain changes require an approved artifact, not arbitrary host bootstrap. |
+| No provider MITM, proxy injection or credentials in execution containers | The controller makes model calls; offline commands need only approved environment/dependency artifacts. |
 | Flow engine with typed stages (agent / action / wait) | Analyze, implement, simplify, test, publish, review loop, nightly integration share one shape. |
 | Integration is a per-project strategy, `merge` (interval watcher) or `next-branch` (nightly), and is the only merge path; the gate is the original PR, with no approver on the `next` PR | Everything flowing into `next` was already approved; the merge account is a `main` bypass actor, safe because no agent holds any GitHub token (D-1 closed). A GitHub merge queue is not used: it is unavailable on personal-account repos. |
 | First source after GitHub is email over IMAP, read-only first | No public endpoint, durable mailbox queue, lowest onboarding cost (S9). |
@@ -79,16 +105,21 @@ execution and GitHub Agentic Workflows are out of scope.
 ## 4. Architecture
 
 ```
-Sources ──Event──► Router ──► Flow engine ──► Runtime ──► Agent
-(github, email,    (verify,    (stages, actions,   (docker |     (copilot |
- whatsapp, cron)    dedupe,     waits, budgets,     hostsandbox)  claude)
-                    sender→project, output checks)
-                    trust tier)
+Sources ──Event──► Router ──► Flow engine ──► Agent controller ──► Model API
+(github, email,    (verify,    (stages, actions,    Mint-owned tools only
+ whatsapp, cron)    dedupe,     waits, budgets,      │
+                    trust)     output checks)      ├─ analyst: read/fetch broker
+                                                   └─ coder: workspace broker + offline MXC
      ▲                                  │
      └──── Responder (comment, reply, draft) ◄────┘
 
-Credential broker: vault ► per-session token minting ► injecting proxy sidecar
-State: GitHub only (PR state comment, labels, branches, commit trailers)
+Execution: Go broker ► private IPC ► Rust SDK helper ► offline MXC ► command/check process tree
+Linux on Windows: fresh isolated WSLC command; remount workspace/cache, never controller home or credentials
+Credential broker: vault ► per-action GitHub token minting ► trusted publish/merge (outside agent boundary)
+Network: controller model calls + scoped inert fetches; no command proxy, DNS forwarding or host-loopback access
+Handoffs: A2A canonical tasks/messages/artifacts + versioned JSON payload; routed and validated by Mint
+Workflow state: GitHub (PR state comment, labels, branches, commit trailers)
+Local recoverable resources: workspace/home and ownership ledger; never a second workflow database
 ```
 
 ### 4.1 Domain types (package `internal/core`)
@@ -111,11 +142,9 @@ type ThreadRef struct{ Source, Key string }
 type Message struct{ Text string; Template string; Attrs map[string]string }
 
 type Policy struct {                     // generic sandbox definition
-    Filesystem  FSPolicy                 // readonly, readwrite
-    Network     NetPolicy                // named bundles (github, go, node, python, copilot), allowed hosts,
-                                         // blocked hosts (override allowed), subdomain matching
-    Credentials map[string][]string      // credential name -> hosts it may be injected for
-    Limits      Limits                   // cpu, memory, pids, wall clock, stall timeout
+    Filesystem  FSPolicy                 // readonly, readwrite, denied; protected-root overlap rejected
+    Network     NetworkMode              // command runtime: always disabled
+    Limits      Limits                   // cpu, memory, pids, wall clock, stall timeout; reject unsupported requirements
 }
 
 type Secret struct{ /* zeroizable; String/GoString/Format/MarshalJSON/MarshalText redact */ }
@@ -125,6 +154,8 @@ Typed errors in core: `ErrWindowClosed` (reply outside a messaging window), `Err
 `ErrUnknownChecker`, among others.
 
 ### 4.2 Interfaces
+
+The following interfaces record the initial extraction, not the final split-plane API.
 
 ```go
 type Source interface {
@@ -166,6 +197,33 @@ type Action interface {
 Registries (`RegisterSource`, `RegisterRuntime`, `RegisterAgent`, `RegisterAction`) populate the engine at startup.
 Removing Copilot means deleting two packages and their registration lines.
 
+**Split-plane contract adjustment (M3b/M3c).** The interface above describes the initial extraction, not the final daemon API.
+The current `Session.Wait() error` cannot return structured execution/cleanup results or run checks.
+Introduce a workspace-bound execution boundary with `Capabilities`, request-aware `Validate`, command `Exec`,
+and idempotent `Close`, plus a cancellable process handle returning a `SessionResult`.
+Keep controller sessions and role/tool policy separate from command containment. `mint_exec` starts only an offline
+command, never an online agent CLI. Add read/edit/fetch/finish handlers bound to the authenticated run, stage and role;
+ignore model-supplied claims about identity, network permission or filesystem grants.
+Process-scoped backends recreate containment for each command with retained workspace; persistent lifecycle is optional.
+Distinguish host paths from guest paths. Preserve the current interactive `Runtime` adapter while migrating daemon
+call sites. Exact names are implementation-owned; guarantees and conformance tests are mandatory (S11/S12).
+
+### 4.3 Structured communication between agents
+
+Use A2A v1.0 canonical `Task`, `Message`, `Artifact` and structured `Part.data`, implemented through the official Go
+models. Mint is the router: no peer-to-peer agent calls, public discovery server, push-notification mesh or
+worker-accessible transport is needed initially. This is canonical data-model use, not full A2A wire-server support.
+ACP controls an individual agent and is an optional adapter; it does not replace A2A handoffs or enforce isolation.
+
+Define `mint.handoff.v1` JSON Schema payloads for analysis, context requests, implementation results, review and check
+results. Include summary, facts/evidence references, constraints and artifact/check references where applicable.
+Mint assigns run/stage/attempt, sender/recipient, message/task/context IDs and workspace revision; returned claims
+do not establish authority. Reject unknown fields/versions, oversized payloads, wrong-run or missing references,
+stale revisions and replayed IDs. Treat all content as untrusted across roles, including command output.
+Map protocol states explicitly to flow outcomes; transport completion alone is not check success or approval.
+GitHub remains the durable workflow record; no second authoritative task database.
+See [S12](spikes/S12-offline-execution-and-agent-protocol.md) for standard versions, payload example and gates.
+
 ## 5. Flows, runs, and stages
 
 - **Trigger**: matches an event (or cron tick) and starts or resumes a Run.
@@ -180,35 +238,51 @@ Removing Copilot means deleting two packages and their registration lines.
 
 ```yaml
 agents:
-  analyst:    { adapter: copilot, prompt: analyze,        sandbox: readonly, tools: [read] }
-  coder:      { adapter: copilot, prompt: implement,      sandbox: default,  tools: [read, write, "shell(git:*)", "shell(go:*)"] }
-  simplifier: { adapter: copilot, prompt: simplify,       sandbox: default }
-  fixer:      { adapter: copilot, prompt: address-review, sandbox: default, resume: true }
-  reviewer:   { adapter: copilot, prompt: review,         sandbox: readonly, workspace: reuse-readonly,
-                fallback: coder }
+  analyst:    { adapter: copilot, prompt: analyze,        network: enabled,  workspace: readonly,
+                tools: [mint_read, mint_fetch, mint_finish] }
+  coder:      { adapter: copilot, prompt: implement,      network: disabled, workspace: readwrite,
+                tools: [mint_read, mint_edit, mint_exec, mint_finish] }
+  simplifier: { adapter: copilot, prompt: simplify,       network: disabled, workspace: readwrite,
+                tools: [mint_read, mint_edit, mint_exec, mint_finish] }
+  fixer:      { adapter: copilot, prompt: address-review, network: disabled, workspace: readwrite, resume: true,
+                tools: [mint_read, mint_edit, mint_exec, mint_finish] }
+  reviewer:   { adapter: copilot, prompt: review,         network: enabled, workspace: readonly,
+                tools: [mint_read, mint_fetch, mint_finish], fallback: analyst }
 ```
 
-A profile bundles adapter, model (always explicit), prompt, sandbox, tool allowlist, and an optional `fallback`
+A profile bundles adapter, model (always explicit), prompt, network/read-write role, offline execution policy, and an optional `fallback`
 profile used when the provider returns a rate-limit error after retries. Prompts may come from `.mint/prompts/`
 (default branch). Profiles and permissions are operator-owned. A `reviewer` profile may start on the implementer's
-retained workspace read-only.
+retained workspace read-only. The YAML above is proposed schema; migrate the strict loader/example together.
+`network: enabled` grants only broker fetches and forbids execution/writes. `disabled` grants no fetch; command
+profiles are always disabled. Cloud model access remains on the controller for both roles.
+Unknown tools, permission escalation through fallback, hooks, built-in shell/file tools, LSPs, workspace MCPs,
+plugins and nested subagents are rejected. A read/search handler must not invoke `rg`, a shell or an interpreter.
 
 ### 5.2 Agent completion and checks
 
-Headless `-p` has no needs-input state and only coarse exit codes [V]. Completion is therefore defined as: process exit
-0 **and** a non-empty final response **and** a valid Mint-owned `result.json` sentinel in the run directory
-(`status: done | needs_input | failed`, `summary`). The prompt template requires it; a missing sentinel is a failure.
-`--output-format json` (JSONL, schema undocumented [U]) is parsed only for diagnostics and usage until the schema is
-captured. For Claude Code the final `result` JSON line plays the same role (S10).
+The controller returns a schema-validated handoff through `mint_finish` or a supported structured-result API.
+Mint owns the A2A task state and maps it to `done`, `needs_input`, `failed`, cancellation or rejection. An analyst
+does not need a file-write capability to finish. The former workspace-written `result.json`/free-text CLI parsing
+is not the daemon's authority; an optional diagnostic file is written by Mint, not trusted because it exists.
+Require a valid payload and successful controller completion with no unresolved tool calls. Missing/malformed results
+fail closed. Claimed check success is verified by Mint's check action, never accepted from an agent assertion.
 
-After a `done`, Mint runs the `checks` action (test, lint, build commands) inside the same runtime and workspace. On
+After a `done`, Mint runs the `checks` action (test, lint, build commands) under the same offline execution policy and
+workspace. Process-scoped MXC backends create a new contained process for each command. On
 failure the output is fed back to the same agent session as a new turn, bounded by `max`. Check commands live in
-project config; a repo may provide defaults in `.mint/workflow.yml`, but they only run inside the sandbox boundary, and
-on the host runtime only if the operator allows it.
+project config; a repo may provide defaults in `.mint/workflow.yml`, but they only run inside the approved boundary,
+never directly on the operator's host.
 
 `needs_input` posts a structured marker comment and parks the Run (`wait`) with a timeout (default 7 days); on expiry
 the Run fails with a notice. Agent approval prompts are never forwarded to a human: anything not pre-approved is
 denied.
+
+When implementation needs more context/dependencies, it emits a structured scoped request and yields.
+Mint routes it to an analyst or approved artifact-staging action, then resumes the coder with validated inert data.
+Never fetch URLs from raw command output or enable networking for a command. Prepare verified dependencies before
+execution; tests requiring external services need mocks/fixtures or return blocked. Model-visible source/output is
+still intentionally sent to the provider: offline commands do not imply complete information-flow isolation.
 
 ### 5.3 Flow: issue to PR
 
@@ -224,8 +298,8 @@ flows:
       publish:   { action: github.open-pr }               # PR carries the state comment
 ```
 
-Analysis output is stored in the state comment (or a committed file when large) and passed to later stages as quoted
-input.
+Analysis is a validated A2A artifact with a Mint schema. Store a compact checkpoint in the state comment
+(or approved artifact when large), and pass its structured content with provenance to later stages as untrusted data.
 
 ### 5.4 Flow: PR feedback re-triggers the same Run
 
@@ -392,8 +466,8 @@ auto-opened.
 - **Before the first commit** there is no PR: open a draft PR early, or record the claim on the issue (label
   `mint:claimed` plus a signed comment). Analysis output goes into the state comment so it survives crashes.
 - **Recovery**: at start and each tick, list open PRs with the Mint marker whose `stage` is not `done` and reconcile.
-  Rebuild workspaces by cloning the PR branch. On start, remove workspace volumes, agent homes and containers (label
-  `mint.run`) of Runs whose PR is closed or merged. Workspace names are sanitized to `[A-Za-z0-9._-]`, and the
+  Rebuild workspaces by cloning the PR branch. On start, remove workspaces, agent homes and backend resources
+  of closed/merged Runs only after matching Mint's ownership records. Workspace names are sanitized to `[A-Za-z0-9._-]`, and the
   workspace path must resolve (after symlink evaluation) under the workspace root before every launch.
 - **Cron**: no last-fire record; the date-keyed PR makes double fires harmless.
 - **Non-GitHub sources**: the order is *emit → create tracking issue → `Ack` → mark handled*. The source message ID
@@ -409,14 +483,16 @@ auto-opened.
 ### 6.1 Agent sessions and resume
 
 Copilot stores sessions under `COPILOT_HOME/session-state/<id>/events.jsonl` [V]; the cache directory is not moved by
-`COPILOT_HOME`. Mint generates the session UUID, passes `--session-id <uuid>` on the first turn (recording it in the
-state comment before launch), then `--resume=<uuid>` on later turns. Never use bare `--resume` or `--continue` (bare
-`--resume` errors under `-p` [V]).
+`COPILOT_HOME`. For daemon controllers Mint creates/resumes an explicit session through the supported SDK, recording
+its ID before the first turn. Reapply role/tool restrictions on every resume; do not choose the most recent session.
+The older `--session-id`/`--resume` prompt-flag research remains historical adapter evidence, not the daemon API.
 
-- `COPILOT_HOME` is a deterministic per-run directory `<state>/agent-home/<run-key>` on the host, bind-mounted into the
-  container or used directly by the Windows runtime; also set a writable ephemeral cache dir (`XDG_CACHE_HOME`) and
-  `--sync-session=off`. `events.jsonl` is a sensitive transcript.
-- Never share the operator's normal Copilot home with daemon runs. Mint writes the sandbox policy into the per-run home.
+- `COPILOT_HOME` is a deterministic per-run controller directory `<state dir>/runs/<run-key>/agent-home` on the host,
+  never mounted into a command boundary; also isolate controller caches and disable remote session sync through
+  the certified adapter. `events.jsonl` is a sensitive transcript.
+- Never share the operator's normal Copilot home with daemon runs. Mint supplies runtime policy to MXC;
+  controller settings do not grant or weaken command containment. Use an isolated controller working directory
+  rather than opening the executable workspace with automatic repo configuration discovery.
 - Delete a run's agent home when the PR is merged or closed; sweep orphans periodically.
 - **Cross-machine resume is not a requirement:** the daemon runs on one Windows machine, so the stored session ID plus
   the local per-run agent home is the resume mechanism for review comments and later turns. No session data is stored
@@ -424,52 +500,102 @@ state comment before launch), then `--resume=<uuid>` on later turns. Never use b
 - If the session is missing locally (for example a wiped disk) or resume exits non-zero [U: behaviour unverified], fall back to a fresh session primed
   with the issue, stored analysis, current diff, and review comments, and note the fallback in the state comment.
 - Resumed sessions keep untrusted content the agent read earlier; sandbox, token scope, and gates stay in force.
-- Claude Code resume does not restore tool, settings, MCP or permission flags, so `Command` rebuilds the whole
-  lockdown on every turn (S10).
+- Future adapters must rebuild the full broker-only lockdown on every resume. S10's Claude CLI flags alone
+  do not certify it for split-plane daemon use.
 
 ## 7. Runtimes
 
-### 7.1 Docker runtime (default)
+### 7.0 MXC runtime (daemon boundary)
 
-- Image defined by `.mint/Dockerfile` (toolchain only). Mint publishes a small `mint-base` image (non-root user, git,
-  gh, CA and proxy environment, agent CLI). Both `.mint/Dockerfile` and any devcontainer may `FROM` it.
-- Build and update: `mint image build|update|prune`. Tags `mint/<owner>-<repo>:<dockerfile-hash>`; `update` rebuilds
-  with `--pull` when the hash or base digest changes; `serve` can do this on a schedule; `prune` removes old tags.
-  Builds get no secrets and no host mounts, and use the default-branch Dockerfile only.
-- **Docker access**: Mint drives the `docker` CLI via `os/exec` behind a narrow interface (JSON output, label
-  filters, orphan sweep). The Go SDK (`github.com/moby/moby/client`) is deferred. The Docker socket and host `/tmp`
-  are never mounted into containers; temp variables are per run; host environment is forwarded only through an
-  allowlist.
-- **Run settings are Mint's, not the Dockerfile's**: all capabilities dropped, `no-new-privileges`, default seccomp,
-  pids/memory/CPU caps, read-only root with tmpfs scratch, non-root user. Repo `devcontainer.json` `runArgs`, `mounts`,
-  `privileged`, `initializeCommand`, `features` are never honoured. Hardening flags on Docker Desktop are inferred to
-  work [I] and need the Windows test list.
-- **Workspace**: a named volume populated by an in-container clone (not a `git worktree`, whose `.git` points back to
-  the main repo; avoid `/mnt/c` bind mounts). The per-run agent home is the only host-path mount.
-- **Egress topology** (the only design Docker Desktop can enforce [I]): an `--internal` network
-  (`mint-int-<run>`) containing the agent container and a **Mint-owned proxy sidecar**, which has a second interface on
-  a normal egress network (`mint-egress`). The agent's only route is the proxy; `HTTPS_PROXY` is a convenience and
-  `--internal` is the boundary. A host proxy reached via `host.docker.internal` is rejected because it cannot be
-  enforced. Whether `--internal` also blocks the host gateway and external DNS on Docker Desktop is unverified [U];
-  mitigations if not: do not publish the sidecar, separate egress network, `--dns` to an unroutable address.
-- **Agent permissions**: in `-p` mode anything not pre-approved is denied, so profiles use a tool allowlist
-  (`--allow-tool='shell(git:*)'`, `write`, ...) plus `--deny-tool` for dangerous commands; `--allow-all-tools` is only
-  an option inside the container where the container is the boundary. Also set `--no-ask-user`, `--no-auto-update`,
-  `-s`, and an explicit `--model`.
-- Optional hardening: Enhanced Container Isolation (Docker Business only) and gVisor/Kata/Firecracker behind the
-  same interface. Note the WSL2 shared-kernel caveat.
+See [S12](spikes/S12-offline-execution-and-agent-protocol.md) for the active topology and
+[S11](spikes/S11-mxc.md) for reusable SDK/backend evidence, limitations and acceptance
+tests. These are design decisions, not a claim that an MXC integration already works.
 
-### 7.2 Windows host runtime (`windows-sandbox`)
+- `internal/runtime/mxc` is Go. A trusted, version-matched Rust `mint-mxc` helper embeds pinned `mxc-sdk` V1,
+  receiving approved command/policy bindings over private inherited pipes, never credentials, secret argv or
+  plaintext request files. Separate control traffic from workload streams; bound sizes, deadlines and output.
+  Start with a secret-free upstream-executor spike before building the production helper.
+- Select concrete backends by operator policy and request-aware capability validation. Initial candidates:
+  Windows ProcessContainer with native PSEC, one-shot WSLC on compatible WSL for Linux on Windows,
+  Linux Bubblewrap with its network prerequisites, macOS 15+ Seatbelt.
+  No unsupported-host fallback to plain execution, unrestricted networking or another trust tier.
+  FreeBSD has no documented MXC support.
+- MXC contains **every requested command and its descendants**, including build/test scripts. Controllers do not
+  run arbitrary shell/file tools themselves; Mint's custom-tool handlers route execution here.
+  Keep repo-config rejection, role permissions, sender trust, output validation and Mint-owned publishing.
+  The daemon controller adapter is separate from the existing interactive `--sandbox` path.
+- Grant approved installed toolchains read-only and each run's workspace/cache/scratch narrowly read/write.
+  Deny the vault, ordinary auth stores, sibling runs and control sockets. Reject aliases/descendants that grant
+  access below protected denials: Windows BaseContainer can grant a child below a denied parent.
+  Do not enable SDK convenience policies that expose the broad user profile or host temp directory.
+- All command networking is disabled: no proxy endpoint, network credential injection, host-loopback grant or
+  host network socket. Verify DNS/raw sockets/IPv4/IPv6/host reachability cannot bypass it.
+  Online reads and model API access are separate control-plane operations (7.3).
+- Separate workspace and controller lifetime from contained command lifetime. Retain workspace/cache and the
+  separate controller home for resume; recreate native containment or WSLC containers per command/check.
+  Keep only a recoverable local ownership ledger for resources,
+  never publish bearer session IDs to GitHub, and clean up only resources Mint can prove it owns.
+- Require supported CPU/memory/PID enforcement when configured; scheduler concurrency and wall timeout alone
+  do not establish those quotas. No raw MXC policy overrides, permissive capture/audit modes, UI/keychain grants,
+  experimental backend selection, or repo-controlled helper arguments.
+- **WSLC uses isolated create-and-run.** Published v1.1.0 supports deny/deny/deny networking without a proxy.
+  The post-release custom-proxy feature is not a requirement. Reject bridged, proxy or direct-egress profiles.
+- Native MXC does not build Dockerfiles. Installed toolchain approval and image/archive staging remain separate.
+  Pin SDK, lockfile, schema and native assets, package/sign the helper, and choose the Windows telemetry build
+  explicitly. Required events on routed builds cannot be disabled with request/consent settings.
 
-For Windows-specific code and integrations. It is today's Copilot sandbox launch, and **supports Copilot only** (the
-Claude Code sandbox does not exist on native Windows; the runtime refuses Claude).
+### 7.1 Linux on Windows: ephemeral WSLC, persistent workspace
+
+**Version gate [V]:** published MXC v1.1.0 documents isolated WSLC. Pin a certified SDK/runtime build and compatible
+`wslcsdk.dll`; WSL 3.0.5+ is required. No custom-proxy main-branch feature or gateway image is required.
+Never auto-update a shared host as a launch side effect. Local integration remains [U].
+
+- **Network:** use `network.egress.default: deny`, no direct egress rules, ingress/host-loopback denied,
+  no `runtimeConfig.networkProxy` and no port mappings. The workload has only its own loopback interface.
+  No host/LAN/internet/DNS access, bridge, relay or controller socket. Loopback for co-located test services
+  is local to the command boundary, not Windows host-loopback.
+- **Lifetime:** every requested command/check gets a new create-and-run container. Mint keeps per-run workspace
+  and approved caches in the state directory, separate from the vault and controller home.
+  Remount exactly those command paths with stable guest names each time.
+  Controller sessions resume independently of container identity. Waiting for feedback holds no container or VM.
+- **Workspace:** use a standalone clone, not a worktree pointing back to another checkout. Mount the individual
+  run directories, never their parent, sibling runs, Mint config/vault or ordinary auth homes. WSLC cannot
+  mask a denied subtree under a mounted parent; reject such policy rather than silently omit the denial.
+  Windows-host mounts are a performance tradeoff to measure, not equivalent to guest-native Docker volumes.
+- **Environment:** approved image/rootfs artifacts provide `/bin/sh` and toolchains, not a cloud agent CLI. Keep the digest
+  fixed during the run. Changes to container root are discarded; persistent installs/output must use explicitly
+  mounted cache/workspace paths or a newly approved artifact. Repo devcontainer run arguments are not consumed.
+  A check needing a local server or database starts and stops it within the same invocation; cross-turn services
+  are not supported in v1.
+- **Credentials:** none enter the workload/helper. Use a reviewed secret-free image environment and explicit
+  non-secret command environment; do not inherit the host environment. No controller home, CA/proxy secrets,
+  GitHub/provider tokens, registry credentials or auth-bearing IPC endpoints.
+- **Environment staging:** replace `.mint/Dockerfile` with a default-branch environment descriptor referencing an
+  operator-approved archive or registry artifact by digest. Mint verifies/stages it using registry/archive APIs,
+  not `docker build`, `pull`, `save` or `export`. Start with local prebuilt rootfs/image archives; automatic registry
+  staging must correctly handle architecture, layers/whiteouts, path traversal and digest verification.
+  WSLC cache misses under deny-egress must be prewarmed or imported through `imageTarPath`.
+  Dependencies are verified/staged before execution through trusted fetching, without running package-manager
+  commands on the host. Install/build scripts run offline; a cache miss yields a structured request, not network access.
+- **Stores/concurrency:** a WSLC image store admits only one live session. Mint serializes work per store or uses
+  separate operator-sized worker `storagePath` stores, each prewarmed from the same approved artifact.
+  Reuse stores after teardown; never delete a shared/system store or update its image while a worker holds it.
+- **Limits:** CPU/memory sizing applies to the one-shot WSLC VM. Prove required process-count/other quotas or reject
+  them; do not claim Docker's hardening switches have WSLC equivalents without evidence. Keep concurrency and
+  aggregate budgets in Mint. Cleanup includes the workload and owned per-run store resources.
+
+### 7.2 Existing interactive host runtime (`windows-sandbox`)
+
+This is today's Copilot sandbox launch and remains the interactive path. It **supports Copilot only**.
+Windows-native daemon work uses certified MXC ProcessContainer instead; until that certification passes, the
+daemon does not silently use this weaker host path.
 
 - Same preflight as today: sandbox policy check, project-settings checks, env allowlist, isolated `GH_CONFIG_DIR`,
   `--secret-env-vars`, MCP disablement. Preflight reads the *effective* settings (`copilot config`) and fails closed;
   a managed policy such as `sandbox.failIfUnavailable` or `permissions.disableBypassPermissionsMode` can change
   behaviour.
-- Selection: project `runs-on: windows-sandbox` or an issue label such as `mint:windows`; operator config decides which
-  projects may use it. A label alone never escalates.
+- Existing configuration/compiler support is retained for compatibility; it does not approve this path for daemon
+  execution. Future labels may select only operator-approved MXC profiles. A label alone never escalates.
 - The host process is not a strong boundary (README). Therefore: trusted senders only, concurrency 1, dedicated per-run
   Copilot home, and a plan/approval gate by default.
 - The generic `Policy` compiles into Copilot settings: `sandbox.enabled`, `sandbox.userPolicy.network.allowedHosts` and
@@ -478,7 +604,7 @@ Claude Code sandbox does not exist on native Windows; the runtime refuses Claude
   installed version. Built-in file tools are not OS-enforced, so combine with `--allow-tool` write patterns. Do not use
   `copilot sandbox ca trust` (OS-global).
 
-### 7.3 Credential broker and injecting proxy
+### 7.3 Online controller, credential and read brokers
 
 - **Identity: a GitHub App for all roles, no PATs.** A personal GitHub App installed only on the operator's repos. The
   App's private key is in the vault (the only long-lived GitHub secret). Per use, Mint signs a JWT (stdlib) and mints an
@@ -502,31 +628,28 @@ Claude Code sandbox does not exist on native Windows; the runtime refuses Claude
     exist only on private/internal repos.
 - **Rate limits.** Installation tokens have a 5,000 requests/hour floor per installation [V]; polling cost scales with
   repos. The ETag cache is keyed by (URL, token generation) because ETags may change when a token rotates [U, T4].
-- **Proxy**: a Mint-written Go forward proxy (stdlib `crypto/tls` and `net/http`; `goproxy` is the fallback if
-  h2/websockets prove necessary), run as the sidecar. Because no GitHub credential ever enters a session (Mint always pushes),
-  **v1 needs no GitHub credential injection**. Its v1 job is the **egress allowlist**: allowed hosts are opaque CONNECT
-  tunnels (the model endpoint, package registries, named bundles), everything else gets 403, with a per-run request log.
-  The only secret a session holds is the agent CLI's own credential (Copilot `COPILOT_GITHUB_TOKEN`, or the Anthropic
-  key). If a placeholder for that credential is verified to work [U], the proxy can inject it in hybrid mode (MITM and
-  header injection only on that credentialed host, with a per-session CA whose key lives only in the sidecar's memory;
-  the agent container gets only the public certificate and a placeholder); otherwise it is passed as an env var and the
-  egress allowlist limits exfiltration. The S4 prototype verified git, gh 2.89, node 22 and curl through the MITM mode
-  against a fake upstream (Node needs `NODE_USE_ENV_PROXY=1`); real Copilot traffic is untested [U]. GitHub credential
-  injection returns only if agent-side pushing is ever added.
-- Proxy hardening: refuse requests to private, loopback, link-local and Docker gateway addresses (SSRF); pin DNS;
-  overwrite any agent-supplied `Authorization`; Basic for git on `github.com`, token/Bearer for `api.github.com`;
-  HTTP/1.1 on the MITM leg first; idle and total timeouts; per-run request log (host, allowed/denied) kept with the
-  transcript for allowlist tuning; redacted logs. Fallback if a client pins certificates: a credential helper over a
-  socket.
-- The image sets `HTTPS_PROXY`, `NO_PROXY` for the proxy host, `NODE_USE_ENV_PROXY=1`, and CA variables
-  (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`) pointing at a tmpfs path.
-- **Per-agent credential notes.** Copilot: `COPILOT_GITHUB_TOKEN` must be a fine-grained PAT with the Copilot Requests
-  permission, or a `gho_`/`ghu_` token; classic `ghp_` is rejected [V]; precedence `COPILOT_GITHUB_TOKEN` >
-  `GH_TOKEN` > `GITHUB_TOKEN`; always set it explicitly and keep it separate from the repo token; placeholder behaviour
-  and `HTTPS_PROXY`/`NODE_EXTRA_CA_CERTS` outside the sandbox are unverified [U]. Claude Code: `ANTHROPIC_API_KEY` is
-  always used under `-p`; `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` are honoured, SOCKS is not [V]; a placeholder swapped
-  by the proxy is likely [I]; `ANTHROPIC_BASE_URL` can avoid TLS interception entirely. Run duration is capped below
-  token TTL; longer work restarts the turn with a fresh token via resume.
+- **Controller:** use the supported Go Copilot SDK in empty mode with explicit custom-only tool filters, isolated
+  storage, no repo config discovery or arbitrary skills/plugins/MCPs, and deny-default permission callbacks.
+  Register only Mint's role-bound handlers. Managed/startup hooks, internal tools, LSP helpers and subagents that
+  bypass these handlers invalidate the profile; prove create/resume/compaction behaviour before enabling it.
+  An ACP adapter is optional and must prove the same restriction, not merely advertise terminal capabilities.
+- **Model authentication:** provider credentials belong to the isolated controller connection/process, never
+  to commands or the Rust helper. No GitHub App credential is inherited by the agent runtime. Bound controller
+  connectivity to model/auth endpoints; arbitrary model-tool fetches must go through `mint_fetch`.
+  This controller is part of the trusted computing base; tool filtering is not a sandbox for a compromised runtime.
+- **Read broker:** `mint_fetch` provides bounded inert HTTP(S) data and typed read-only GitHub operations.
+  Validate destinations, redirects, scheme, private/loopback/link-local/metadata ranges, headers and request budget.
+  Do not execute page JavaScript, macros, code examples, package scripts or shell-based parsers.
+  Attach provenance/source IDs, digests and timestamps. Reading can still cause SSRF, URL-based disclosure or
+  prompt injection; network-enabled does not mean every read is safe.
+- **Workspace broker:** bounded read/search/edit operations validate role, canonical paths, symlinks, protected
+  roots and workspace revision. No host shell/LSP is used to implement a read/search, and no tool can reach vault,
+  ordinary auth homes, sibling runs or the controller's credential-bearing state.
+- **No command proxy:** there is no CONNECT service, MITM CA, runtime credential injection, or mounted broker socket
+  for offline workloads. The earlier S4/S11 online-proxy design is historical, not a v1 prerequisite.
+- **Information flow:** command output/source snippets return to the online model intentionally.
+  Treat them as untrusted data; no automatic fetches from printed URLs or command-produced requests.
+  This prevents direct network access by executed code, not all potential leaks through an online model/controller.
 
 ## 8. Credentials, vault, and unlock
 
@@ -594,9 +717,14 @@ triggers:
 | `<config dir>/config.json` | existing | interactive launcher (remote, Copilot path) |
 | `<config dir>/mint.yaml` | operator | projects, senders, triggers, flows, agent profiles, sandbox profiles, hooks, budgets, output policy |
 | `<config dir>/master.enc`, `tokens/`, `credentials/` | operator | the vault: master key, per-repository tokens, named credentials |
-| `<config dir>/runs/agent-home/<key>/` | daemon | per-run agent homes |
-| repo `.mint/Dockerfile` | repo | session image (toolchain only) |
+| `<state dir>/runs/<key>/workspace`, `cache` | daemon | independent command roots outside config/vault; mounted separately |
+| `<state dir>/runs/<key>/agent-home` | controller | isolated session state; never mounted into command containers |
+| repo `.mint/environment.yaml` (optional) | repo | approved toolchain/image artifact descriptor; no host bootstrap commands |
 | repo `.mint/workflow.md`, `.mint/prompts/` | repo | prompt templates, default checks |
+
+The state directory must not overlap config/vault, ordinary auth homes or another protected root.
+The current strict YAML schema/example is historical compatibility configuration: migrate it together with
+validation/tests in M3b/M3c rather than accepting new fields silently.
 
 All repo-owned files are read from the default branch. Operator config is validated on load (unknown keys are
 errors). Dynamic reload of operator config and repo prompts is supported with a validation gate (a bad reload keeps the
@@ -607,7 +735,7 @@ last good config). A repo prompt changing under a running Run takes effect at th
 - `mint [copilot args]`, `mint setup`: unchanged.
 - `mint run <issue-url|number>`: one-shot Run of `issue-to-pr`; first usable milestone.
 - `mint serve`: the daemon (prompts for the master password once).
-- `mint image build|update|prune`.
+- `mint image stage|update|prune`: verify/import approved artifacts, refresh only after approval, remove unused owned artifacts.
 - `mint creds add|list|rm`.
 - `mint status`: lists reconciled Runs from GitHub (and daemon health if running).
 
@@ -615,38 +743,44 @@ last good config). A repo prompt changing under a running Run takes effect at th
 
 | Asset | Threat | Controls |
 |---|---|---|
-| Root credentials (App private key, Copilot token) | exfiltration by agent or repo code | vault + `Secret` type; never in child env; no GitHub credential ever enters a session (Copilot's own credential is the only injected secret); installation tokens are minted per use, narrowed to one repo and revoked |
-| Host filesystem and user profile | agent or build escapes | container isolation (caps dropped, non-root, read-only root, no Docker socket, no host mounts except agent home); Windows runtime only for trusted work |
+| Root credentials (App private key, Copilot token) | exfiltration by agent or repo code | vault + `Secret` type; App secrets/tokens never enter agent env; provider auth only on controller; no credentials in MXC helper/commands; installation tokens narrowed per use and revoked |
+| Host filesystem and user profile | execution bypass or escape | broker-only controller tools, role/path/revision checks and offline MXC command-tree containment; no ordinary auth homes or control sockets |
 | Repository | malicious push, workflow tampering | Mint validates and pushes; protected paths (`.github/workflows/`, `.mint/`); no `workflows` permission; rulesets; branch protection; merge only through the project's integration strategy, gated at the original PR; the App's `main` bypass is used only by Mint's merge action and no merge token ever enters a session |
 | Run state | tampering with the state comment | author check by numeric id + HMAC with `seq` |
-| Prompt injection via issues, PRs, email | agent follows attacker instructions | untrusted-data quoting and input sanitization; trust tiers; egress allowlist; no secrets in the sandbox; typed output requests; optional judge; read-only token for low trust; outbound messages drafted for approval; staged mode |
+| Prompt injection via issues, PRs, email | agent follows attacker instructions | untrusted-data labels through structured handoffs; trust tiers; scoped inert fetches; no command networking/credentials; typed output requests; optional judge; approval-gated external writes |
 | Approvals | forged or stale approval triggers merge | operator-listed identities; head-SHA match; ignore Mint's own events; branch protection retained; pre-merge re-verification for `next` |
-| Dockerfile / devcontainer / repo agent config | repo-controlled code execution | default-branch reads; hash approval; Mint-owned run flags; per-adapter `RepoConfigPolicy` (Copilot: reject conflicting settings; Claude: `--setting-sources user`, `--strict-mcp-config`, `--disable-slash-commands`, managed settings baked into the image, because `-p` has no trust dialog and would otherwise run repo hooks, `env`, `apiKeyHelper` and `.mcp.json` servers) |
-| Proxy | SSRF, bypass, CA misuse | internal network is the boundary; private-address refusal; name-constrained per-session CA kept in memory; Authorization overwrite; request log |
+| Environment artifacts / devcontainer / repo agent config | repo-controlled code execution | default-branch reads; descriptor/digest approval; no host bootstrap; broker-only controller with config discovery/hooks/LSP/plugins disabled; install/build scripts only offline |
+| Fetch broker | SSRF, URL disclosure, unsafe content | scoped read APIs, inert bounded responses, redirect/address validation, no arbitrary auth headers or script execution; provenance and redacted logs |
+| Agent handoff | forged identity, escalation, replay, stale output | Mint-owned correlation/role/revision, strict versioned schema, bounded data, artifact verification and transition/deduplication checks |
 | Cost | runaway loops | per-Run budgets, stall timeout, iteration caps, `mint:stop` |
 | Source spoofing | forged email or message | DMARC-pass from the trusted authserv; webhook signatures; sender allowlist |
 
-Residual risks: shared-kernel container escape (WSL2 caveat; gVisor/Kata/Firecracker behind the same `Runtime`
-interface), exfiltration through allowed hosts (keep the allowlist short and log egress), the proxy as a trust surface,
+Residual risks: containment escape and trust in the WSLC guest/host boundary (do not claim stronger isolation than
+the certified backend provides), model/controller disclosure of source/output, scoped-fetch exfiltration and prompt injection,
+controller and broker compromise,
 malicious code pushed to a branch (rulesets, review), unknown Copilot unattended-use terms (section 15).
 
 ## 13. Observability and failure handling
 
-- Structured logs per Run key (no secrets). Per-run transcript and egress log retained in the agent home until cleanup.
+- Structured logs per Run key (no secrets). Per-run controller transcript and fetch audit retained until cleanup;
+  command logs remain untrusted data, never protocol frames or fetch instructions.
 - Failures are reported on the PR/issue (and by an email responder when configured), naming the stage and cause, via the
   `run_failed` event.
 - Retries and stalls follow section 5.6. A hung or failing checker, judge, or sink must not take down the daemon and is
   never read as success.
-- Graceful shutdown: stop dispatching, let stages checkpoint, kill containers and process trees (Windows Job Objects), revoke installation tokens.
+- Graceful shutdown: stop dispatching, let stages checkpoint, terminate owned MXC process trees/containers and
+  controller sessions, confirm cleanup, and revoke installation tokens. Host-PID termination alone is insufficient for VM backends.
 
 ## 14. Windows specifics
 
-- The daemon host is Windows; Docker (Linux containers) through Docker Desktop/WSL2, endpoint
-  `npipe:////./pipe/docker_engine`.
+- The primary daemon host is Windows. MXC ProcessContainer requires native PSEC and request-aware probing;
+  Windows release names alone do not establish support. Linux-image work uses WSLC create-and-run on WSL 3.0.5+
+  with isolated networking and a compatible pinned SDK/runtime. Docker Desktop is neither required nor used.
 - Process-tree kill via Job Objects; long-path handling for workspaces.
 - Webhook-based sources (WhatsApp, optional GitHub webhooks) need a loopback listener plus a tunnel or relay;
   `cloudflared` as a Windows service is the default, a cloud relay the resilient option.
-- The existing `ui_windows.go`, MSIX packaging, and AppInstaller flow stay; the daemon ships in the same binary.
+- The existing `ui_windows.go`, MSIX packaging, and AppInstaller flow stay; the Go daemon ships in Mint, alongside
+  its signed Rust helper and the selected backend's required native assets.
 - CI already runs Linux, macOS, and Windows.
 
 ## 15. Open questions
@@ -654,11 +788,11 @@ malicious code pushed to a branch (rulesets, review), unknown Copilot unattended
 1. Copilot terms for unattended or multi-user use of a seat, and `COPILOT_GITHUB_TOKEN` licensing. Docs endorse CI and
    headless use with env tokens; the terms text was not reached. A human must read it. Also Anthropic's terms for
    subscription tokens in an unattended service, and WhatsApp AI-provider terms.
-2. Whether `--internal` networks on Docker Desktop block the host gateway and external DNS (S3, Windows test).
-3. Copilot behaviour with a missing session on `--resume`, `--output-format json` event schema, exit codes, and
-   per-run usage reporting (S1 hands-on tests).
-4. Whether a placeholder `COPILOT_GITHUB_TOKEN` and model-endpoint proxying (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`)
-   work outside the Copilot sandbox.
+2. Offline MXC backend certification, filesystem overlap and resource enforcement (S11/S12), including DNS/socket
+   isolation, repeated-command persistence, mounted-workspace performance and environment/dependency staging.
+3. Copilot SDK controller capability certification: effective custom-only tools, managed hooks, config discovery,
+   resume, completion/cancellation and per-run usage (S12). Unsupported behaviour rejects this adapter.
+4. A2A model/schema integration, state mapping, provenance, replay/stale revision handling and recovery (S12).
 5. `allowLocalNetwork` and project-configuration key names for the Copilot sandbox on the installed version.
 6. ETag stability across token rotation; per-endpoint App permission mapping; who can edit or delete others' comments;
    whether bot-authored PRs need the "approve and run workflows" gate; App bypass behaviour on `main` (spike S5, tests
@@ -667,6 +801,9 @@ malicious code pushed to a branch (rulesets, review), unknown Copilot unattended
    pricing; Graph subscription lifetimes.
 8. "Update" scope: this design treats it as session-image refresh; Mint's own binary already updates via AppInstaller.
 9. `go.yaml.in/yaml/v3` (already an indirect dependency) for `mint.yaml`.
+10. Helper IPC/cleanup implementation, exact native toolchain grants and command encoding, provider authentication
+    without exposing it to commands, and chosen MXC telemetry/distribution build (S11/S12).
+    Isolated WSLC still needs local end-to-end certification on a compatible host, not a language rewrite.
 
 ## 16. Prior art and what we borrow
 
@@ -686,9 +823,11 @@ malicious code pushed to a branch (rulesets, review), unknown Copilot unattended
 | Spike | File | Status |
 |---|---|---|
 | S0 prior art | [S0-prior-art.md](spikes/S0-prior-art.md) | documentation done; gh-aw second pass blocked by host |
-| S1/S2 Copilot CLI, ACP | [S1-S2-copilot-cli.md](spikes/S1-S2-copilot-cli.md) | documentation done; hands-on T1 to T11 pending |
-| S3/S4 Docker and proxy | [S3-S4-docker-and-proxy.md](spikes/S3-S4-docker-and-proxy.md) | documentation and Linux prototype done; Windows tests pending |
+| S1/S2 Copilot CLI, ACP | [S1-S2-copilot-cli.md](spikes/S1-S2-copilot-cli.md) | launcher/session evidence; daemon transport/completion superseded by S12 |
+| S3/S4 historical Docker and proxy | [S3-S4-docker-and-proxy.md](spikes/S3-S4-docker-and-proxy.md) | Docker and command-proxy design superseded; not a daemon release gate |
 | S5/S6/S8 GitHub platform | [S5-S6-S8-github-platform.md](spikes/S5-S6-S8-github-platform.md) | documentation done; T1 to T17 pending |
 | S9 sources | [S9-sources.md](spikes/S9-sources.md) | documentation done; hands-on pending |
 | S10 Claude adapter | [S10-claude-adapter.md](spikes/S10-claude-adapter.md) | documentation done; hands-on pending |
 | S7 Windows host sandbox | (none) | hands-on only |
+| S11 MXC and Go integration | [S11-mxc.md](spikes/S11-mxc.md) | Go/Rust helper and backend evidence; online whole-agent topology superseded by S12 |
+| S12 offline execution and agent protocol | [S12-offline-execution-and-agent-protocol.md](spikes/S12-offline-execution-and-agent-protocol.md) | split-plane design; A2A and Copilot Go SDK source evidence; controller/runtime/protocol certification pending |

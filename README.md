@@ -163,7 +163,7 @@ mint --model YOUR_MODEL
 mint -p "Explain this repository" -s
 ```
 
-Except for the `setup`, `creds` and `config` commands, arguments after `mint` are passed to Copilot unchanged, including `--help`,
+Except for the `setup`, `creds`, `config` and `run` commands, arguments after `mint` are passed to Copilot unchanged, including `--help`,
 `--version`, and `--`. mint rejects flags that disable sandboxing or override secret filtering. Arguments are passed
 without a shell. Copilot starts at the checkout root by default, including
 when you invoke mint from a subdirectory. A non-default or ambiguous remote is never silently selected.
@@ -174,6 +174,74 @@ The PAT's expiration is chosen during creation and may be limited by organizatio
 revokes it. It remains encrypted in Mint's configuration until you revoke it in GitHub or replace its local copy.
 Temporary Git and GitHub CLI configuration is removed on handled exit. Copilot keeps session history in your normal
 home; launch through Mint again when resuming so credentials are revalidated for the current remote.
+
+## Offline MXC flows
+
+`mint run` is separate from the interactive launcher. It keeps Go orchestration and uses a small Rust helper
+embedding MXC v1.1.0. Docker is not required or used.
+
+Use the version 2 [example configuration](docs/mint.example.yaml). Replace the model, repository, helper and
+staged toolchain paths with your approved values. Stage dependencies beforehand; Mint never runs host package
+installation or temporarily enables command networking.
+
+```powershell
+cargo build --locked --features wslc --manifest-path native\mint-mxc\Cargo.toml
+mint creds add copilot-token
+mint run --config C:\mint\mint.yaml --project example --workspace C:\work\prepared `
+  --mxc-helper C:\mint\mint-mxc.exe --preflight
+mint run --config C:\mint\mint.yaml --project example --workspace C:\work\prepared `
+  --mxc-helper C:\mint\mint-mxc.exe --prompt "Implement the parser change."
+```
+
+Stage the certified confined rootfs using the [native helper instructions](native/mint-mxc/README.md), keep the
+matching `wslcsdk.dll` beside `mint-mxc.exe`, and create the configured private local image-storage directory first.
+The certified ARM64 profile pins its image/DLL hashes, SDK contract, WSL 3.0.5 and kernel 6.18.58.1-1. A different
+image, DLL or runtime update needs certification rather than a silent compatibility downgrade.
+
+The online analyst can only read, fetch inert text and finish. The coder can read/edit and request commands
+through offline MXC, but cannot fetch. Model connectivity belongs to isolated controllers, never workers.
+Each controller starts with an empty private home and only certified Mint tools; inherited hooks, MCP tools,
+plugins, LSPs and autonomous subagents are rejected. Unsupported isolation or quotas stop preflight.
+
+Mint byte-copies regular workspace files without `.git` into persistent private execution storage. It returns
+canonical A2A tasks, validated `mint.handoff.v1` messages, approved artifact references and a signed local
+checkpoint. The original checkout is not edited. Failed preflight/setup directories are removed; actual-run
+workspaces and checkpoints remain for inspection.
+
+```powershell
+mint run --config C:\mint\mint.yaml --resume C:\mint\runs\run-ID\checkpoint.json
+```
+
+Manual resume accepts only nonterminal local flows with unchanged configuration and workspace, preserved
+budget/replay bindings, and fresh controllers. Stage approved dependencies outside the hashed workspace
+or start a new run after changing it. Publishing flows cannot be resumed locally. These manual checkpoints
+are not the future daemon's authoritative event store; automatic scheduling and GitHub reconciliation remain
+later milestones.
+
+For private GitHub reads or draft publication, add a separate repository-restricted fine-grained PAT:
+
+```powershell
+mint creds add repository-token
+mint run --config C:\mint\mint.yaml --project example --flow issue-to-pr --workspace C:\work\prepared `
+  --github-credential repository-token --mxc-helper C:\mint\mint-mxc.exe --prompt "Implement the approved change."
+```
+
+Private reads use GET requests scoped to `https://api.github.com/repos/<configured-owner>/<configured-repo>`.
+Credentials are stripped on redirects outside that scope and never reach workers or model tool arguments.
+Publication uses trusted REST calls, not host Git. It verifies the staged baseline against a pinned remote
+commit and requires successful configured offline checks on the published snapshot. Protected paths,
+binary/oversized changes and recognized credentials are refused. It creates a draft PR with a signed state
+comment, never merges, and reuses the same publication during an in-process retry. Restrict the PAT to this
+repository with Contents and Pull requests read/write, and permission to create issue comments.
+Capability-only preflight does not authenticate or validate GitHub write permissions.
+
+See [S12](docs/spikes/S12-offline-execution-and-agent-protocol.md) for certification results and limitations.
+WSLC requires WSL 3.0.5+ and matching assets. The development host was upgraded only with explicit operator approval.
+Native PSEC is disabled because a probe reached a host device pipe despite an SDK deny rule.
+The confined WSLC profile drops guest capabilities and sets `no_new_privs`; ordinary root-capable rootfs images
+are not accepted as equivalent.
+Wait/approval stages, custom repository prompts, service-dependent tests and automatic source routing
+are not silently emulated.
 
 ## Credentials
 

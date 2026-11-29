@@ -4,13 +4,22 @@
 // name. Decoding is strict: an unknown key is an error, so a typo can not silently drop a restriction.
 package config
 
-import "time"
+import (
+	"time"
 
-// SupportedVersion is the only schema version this build understands.
+	"github.com/JanDeDobbeleer/mint/internal/core"
+)
+
+// SupportedVersion is the legacy schema retained for compatibility.
 const SupportedVersion = 1
+
+// DaemonVersion is the split-plane schema. Version 1 remains readable for compatibility only.
+const DaemonVersion = 2
 
 // Config is the whole operator configuration.
 type Config struct {
+	Execution      Execution           `yaml:"execution"`
+	StateDirectory string              `yaml:"state_directory"`
 	Hooks          Hooks               `yaml:"hooks"`
 	NetworkBundles map[string][]string `yaml:"network_bundles"`
 	Sandboxes      map[string]Sandbox  `yaml:"sandboxes"`
@@ -77,6 +86,7 @@ type Sandbox struct {
 type Filesystem struct {
 	ReadOnly  []string `yaml:"readonly"`
 	ReadWrite []string `yaml:"readwrite"`
+	Denied    []string `yaml:"denied"`
 }
 
 // Network is the egress definition: named bundles plus explicit hosts. Blocked hosts override allowed ones.
@@ -97,16 +107,28 @@ type SandboxLimits struct {
 
 // Agent is a profile: adapter, model, prompt, sandbox and tool allowlist.
 type Agent struct {
-	Adapter    string   `yaml:"adapter"`
-	Model      string   `yaml:"model"`
-	Prompt     string   `yaml:"prompt"`
-	Sandbox    string   `yaml:"sandbox"`
-	Workspace  string   `yaml:"workspace"`
-	Fallback   string   `yaml:"fallback"`
-	Credential string   `yaml:"credential"`
-	Tools      []string `yaml:"tools"`
-	Args       []string `yaml:"args"`
-	Resume     bool     `yaml:"resume"`
+	Network    core.NetworkMode `yaml:"network"`
+	Adapter    string           `yaml:"adapter"`
+	Model      string           `yaml:"model"`
+	Prompt     string           `yaml:"prompt"`
+	Sandbox    string           `yaml:"sandbox"`
+	Workspace  string           `yaml:"workspace"`
+	Fallback   string           `yaml:"fallback"`
+	Credential string           `yaml:"credential"`
+	Tools      []string         `yaml:"tools"`
+	Args       []string         `yaml:"args"`
+	Resume     bool             `yaml:"resume"`
+}
+
+// Execution selects a certified offline backend, never an online agent container.
+type Execution struct {
+	Commands    map[string]string `yaml:"commands"`
+	Environment map[string]string `yaml:"environment"`
+	Helper      string            `yaml:"helper"`
+	Backend     string            `yaml:"backend"`
+	Image       string            `yaml:"image"`
+	ImageTar    string            `yaml:"image_tar"`
+	StoragePath string            `yaml:"storage_path"`
 }
 
 // Project binds a repository to a runtime, a sandbox, trusted senders and an integration strategy.

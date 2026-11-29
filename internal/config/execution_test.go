@@ -1,0 +1,64 @@
+package config
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/JanDeDobbeleer/mint/internal/core"
+	"github.com/stretchr/testify/require"
+)
+
+func daemonExample(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../docs/mint.example.yaml")
+	require.NoError(t, err)
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+
+func TestDaemonExampleUsesOfflineExecutionAndSeparatedRoles(t *testing.T) {
+	cfg, err := Parse([]byte(daemonExample(t)), "mint.yaml", Options{Daemon: true})
+	require.NoError(t, err)
+	reader, err := cfg.AgentPolicy("analyst")
+	require.NoError(t, err)
+	require.True(t, reader.Allows(core.ToolFetch))
+	require.False(t, reader.Allows(core.ToolExec))
+	writer, err := cfg.AgentPolicy("coder")
+	require.NoError(t, err)
+	require.True(t, writer.Allows(core.ToolExec))
+	require.False(t, writer.Allows(core.ToolFetch))
+	policy, err := cfg.ExecutionPolicy("build")
+	require.NoError(t, err)
+	require.Equal(t, core.NetworkDisabled, policy.Network)
+}
+
+func TestWSLCApprovesAbsoluteGuestCommandsWithoutHostPathFallback(t *testing.T) {
+	data := daemonExample(t)
+	cfg, err := Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/go/bin/go", cfg.Execution.Commands["go"])
+	for _, command := range []string{"usr/local/go", "/bin/../bin/sh", `/bin\sh`} {
+		invalid := strings.Replace(data, "go: /usr/local/go/bin/go", "go: "+command, 1)
+		_, err := Parse([]byte(invalid), "mint.yaml", Options{Daemon: true})
+		require.Error(t, err)
+	}
+}
+
+func TestDaemonRejectsLegacyPolicyAndCapabilityEscalation(t *testing.T) {
+	_, err := Parse([]byte("version: 1\n"), "mint.yaml", Options{Daemon: true})
+	require.ErrorContains(t, err, "legacy profiles cannot run")
+	for _, replacement := range []struct{ old, new string }{
+		{"network: disabled", "network: enabled"},
+		{"[mint_read, mint_fetch, mint_finish]", "[mint_read, mint_exec, mint_finish]"},
+		{"[mint_read, mint_edit, mint_exec, mint_finish]", "[mint_read, mint_fetch, mint_exec, mint_finish]"},
+		{"tools: [mint_read, mint_fetch, mint_finish]", "tools: [mint_read, mint_fetch, mint_finish]\n    args: [--yolo]"},
+		{"runs_on: mxc", "runs_on: container"},
+		{"sandbox: build\n    tools", "sandbox: build\n    fallback: analyst\n    tools"},
+		{"  build:\n", "  build:\n    network:\n      allowed_hosts: [example.com]\n"},
+	} {
+		data := strings.Replace(daemonExample(t), replacement.old, replacement.new, 1)
+		require.NotEqual(t, daemonExample(t), data)
+		_, err := Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+		require.Error(t, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,7 @@ const maxFileSize = 1 << 20
 type Options struct {
 	Adapters []string
 	Runtimes []string
+	Daemon   bool
 }
 
 func (o Options) adapters() []string {
@@ -38,7 +40,7 @@ func (o Options) adapters() []string {
 
 func (o Options) runtimes() []string {
 	if o.Runtimes == nil {
-		return []string{"container", "windows-sandbox"}
+		return []string{"mxc", "container", "windows-sandbox"}
 	}
 	return o.Runtimes
 }
@@ -161,6 +163,12 @@ func (c *Config) applyDefaults() {
 		c.Limits.MaxConcurrentRuns = 1
 	}
 	sandboxes := builtinSandboxes()
+	if c.Version == DaemonVersion {
+		sandboxes = map[string]Sandbox{"default": {}, "readonly": {}}
+		if c.Execution.Backend == "" {
+			c.Execution.Backend = "processcontainer"
+		}
+	}
 	maps.Copy(sandboxes, c.Sandboxes)
 	c.Sandboxes = sandboxes
 	for _, h := range []*Hook{c.Hooks.BeforeStage, c.Hooks.AfterStage, c.Hooks.OnFail, c.Hooks.OnDone, c.Hooks.BeforeRemove} {
@@ -171,6 +179,9 @@ func (c *Config) applyDefaults() {
 	for name, p := range c.Projects {
 		if p.RunsOn == "" {
 			p.RunsOn = "container"
+			if c.Version == DaemonVersion {
+				p.RunsOn = "mxc"
+			}
 		}
 		if p.Sandbox == "" {
 			p.Sandbox = "default"
@@ -205,8 +216,14 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 func (c *Config) validate(opts Options) []error {
 	var p problems
-	if c.Version != SupportedVersion {
-		p.add("version", "must be %d (got %d)", SupportedVersion, c.Version)
+	if c.Version != SupportedVersion && c.Version != DaemonVersion {
+		p.add("version", "must be %d or %d (got %d)", SupportedVersion, DaemonVersion, c.Version)
+	}
+	if opts.Daemon && c.Version != DaemonVersion {
+		p.add("version", "daemon execution requires version %d; legacy profiles cannot run", DaemonVersion)
+	}
+	if c.Version == DaemonVersion {
+		c.validateExecution(&p)
 	}
 	c.validateNetwork(&p)
 	c.validateSandboxes(&p)
@@ -268,7 +285,11 @@ func (c *Config) validateSandboxes(p *problems) {
 				}
 			}
 		}
-		for field, paths := range map[string][]string{"readonly": s.Filesystem.ReadOnly, "readwrite": s.Filesystem.ReadWrite} {
+		if c.Version == DaemonVersion && (len(s.Credentials) != 0 || len(s.Network.Bundles) != 0 ||
+			len(s.Network.AllowedHosts) != 0 || len(s.Network.BlockedHosts) != 0) {
+			p.add(path, "offline command sandboxes cannot contain credentials or network rules")
+		}
+		for field, paths := range map[string][]string{"readonly": s.Filesystem.ReadOnly, "readwrite": s.Filesystem.ReadWrite, "denied": s.Filesystem.Denied} {
 			for _, fp := range paths {
 				if fp == "" || strings.Contains(fp, "\x00") {
 					p.add(path+".filesystem."+field, "paths cannot be empty")
@@ -276,7 +297,8 @@ func (c *Config) validateSandboxes(p *problems) {
 			}
 		}
 		l := s.Limits
-		if l.CPUs < 0 || l.MemoryMB < 0 || l.PIDs < 0 || l.WallClock < 0 || l.StallTimeout < 0 {
+		if math.IsNaN(l.CPUs) || math.IsInf(l.CPUs, 0) || l.MemoryMB > math.MaxInt64>>20 ||
+			l.CPUs < 0 || l.MemoryMB < 0 || l.PIDs < 0 || l.WallClock < 0 || l.StallTimeout < 0 {
 			p.add(path+".limits", "limits cannot be negative")
 		}
 	}
@@ -299,7 +321,14 @@ func (c *Config) validateAgents(p *problems, opts Options) {
 		if _, ok := c.Sandboxes[a.Sandbox]; !ok {
 			p.add(path+".sandbox", "unknown sandbox profile %q", a.Sandbox)
 		}
-		if !slices.Contains([]string{"", "new", "reuse", "reuse-readonly"}, a.Workspace) {
+		if c.Version == DaemonVersion {
+			if err := a.ToolPolicy().Validate(); err != nil {
+				p.add(path, "%s", err)
+			}
+			if len(a.Args) != 0 {
+				p.add(path+".args", "daemon controllers do not accept CLI permission overrides")
+			}
+		} else if !slices.Contains([]string{"", "new", "reuse", "reuse-readonly"}, a.Workspace) {
 			p.add(path+".workspace", "must be new, reuse or reuse-readonly")
 		}
 		if a.Credential != "" && !credentialKnown(a.Credential) {
@@ -315,6 +344,21 @@ func (c *Config) validateAgents(p *problems, opts Options) {
 				p.add(path+".fallback", "unknown agent profile %q", a.Fallback)
 			}
 			c.checkFallbackCycle(p, name)
+			if c.Version == DaemonVersion {
+				fallback := c.Agents[a.Fallback]
+				for _, tool := range fallback.Tools {
+					if !a.ToolPolicy().Allows(tool) {
+						p.add(path+".fallback", "fallback cannot add a capability")
+						break
+					}
+				}
+				if fallback.Network != a.Network || fallback.Workspace != a.Workspace {
+					p.add(path+".fallback", "fallback must retain the network and workspace role")
+				}
+				if fallback.Sandbox != a.Sandbox {
+					p.add(path+".fallback", "fallback must retain the offline execution sandbox")
+				}
+			}
 		}
 	}
 }
@@ -350,6 +394,9 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 		}
 		if !slices.Contains(opts.runtimes(), pr.RunsOn) {
 			p.add(path+".runs_on", "unknown runtime %q (available: %s)", pr.RunsOn, strings.Join(opts.runtimes(), ", "))
+		}
+		if c.Version == DaemonVersion && pr.RunsOn != "mxc" {
+			p.add(path+".runs_on", "split-plane command execution requires mxc")
 		}
 		if _, ok := c.Sandboxes[pr.Sandbox]; !ok {
 			p.add(path+".sandbox", "unknown sandbox profile %q", pr.Sandbox)
