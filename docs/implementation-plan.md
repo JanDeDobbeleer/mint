@@ -268,6 +268,19 @@ ACP is an optional future adapter, not a requirement or an assumed shell-redirec
 
 **Prerequisite**: M3b, M3c and the selected backend's S11/S12 gates. No weaker host-sandbox or built-in-shell fallback.
 
+**Shared GitHub client foundation: implemented.** `internal/githubapi` provides repository-scoped JSON
+requests with no inherited proxy or authenticated redirects. GET representations and pagination metadata are
+persisted in an AES-GCM cache under operator-owned storage, using the vault's independent
+`mint:github-http-cache:v1` derived key. Cache identity includes the URL, repository, token value and generation;
+generation counter reuse across App instances cannot reuse another token's representation. Cache contents are
+only returned after an authenticated 304, never as an offline or unauthorized fallback. Corrupt, expired or
+wrong-key entries trigger an unconditional authenticated read. `no-store` responses discard existing entries.
+Requests are serialized per client; writes are spaced by one second and are never automatically retried.
+Retry-After/primary-limit cooldowns and per-generation rate metrics are exposed to the future dispatcher.
+Local fixtures cover persistence, scope and redirect denial, cache tampering, budgets, write cancellation and
+rate limits. Source polling, shared daemon dispatch, cache pruning, App enrolment and action-client migration
+remain separate slices; no live GitHub behavior is certified by these fixtures.
+
 **Goal**: execute `issue-to-pr` once against a real or fake GitHub using the MXC runtime and a host-side PAT. First
 usable end-to-end milestone.
 
@@ -509,7 +522,8 @@ interactive launcher and version 1 compilers remain compatibility paths, not fal
 The local publisher uses a separately named fine-grained PAT and writes a signed GitHub state comment without host
 Git. Publication requires actual check success on the same snapshot; no merge authority is implemented. Local
 manual checkpoints are an explicit exception to the future automatic daemon's GitHub-only durable authority.
-The App token provider foundation is implemented but not wired into local runs. App enrolment/claims, webhook
+The App token provider and conditional GitHub transport foundations are implemented but not wired into local runs.
+App enrolment/claims, webhook
 polling, scheduling/reconciliation, approval/merge and managed environment provisioning remain unimplemented
 M4+ work. See S12 for actual runtime/controller probes and backend enablement gates.
 
@@ -546,7 +560,7 @@ WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certi
 > the first source after GitHub is email over IMAP; secrets are never in
 > config files or flag values.
 >
-> **Next implementation slices when authorized:** add the conditional GitHub client and App enrolment/wiring,
+> **Next implementation slices when authorized:** add App enrolment/configuration and wire the trusted GitHub clients,
 > then the remaining M4 claims and reconciliation. The selected Windows ARM64 WSLC profile is certified;
 > other hosts remain gated. M3b/M3c contracts, local flow routing, handoff validation and the App token
 > provider foundation are implemented.
