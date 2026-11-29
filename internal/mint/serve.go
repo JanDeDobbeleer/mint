@@ -228,7 +228,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	}
 	defer approvalKey.Destroy()
 	keyBytes := []byte(approvalKey.Reveal())
-	images, err := environment.Open(filepath.Join(directory, "environments"), keyBytes)
+	images, err := openEnvironmentStore(directory, keyBytes)
 	clear(keyBytes)
 	if err != nil {
 		return err

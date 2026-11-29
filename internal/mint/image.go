@@ -19,10 +19,10 @@ const environmentKeyInfo = "mint:environment-approvals:v1"
 const imageHelp = `mint image stages and approves Docker-free environment archives.
 
 Usage:
-  mint image stage --descriptor PATH --asset SHA256=PATH [--asset SHA256=PATH...]
-  mint image approve --descriptor PATH
-  mint image update --previous PATH --descriptor PATH --asset SHA256=PATH [...]
-  mint image prune --obsolete APPROVAL_ID [--obsolete APPROVAL_ID...]
+  mint image stage --descriptor PATH --asset SHA256=PATH [--asset SHA256=PATH...] [--password-stdin]
+  mint image approve --descriptor PATH [--password-stdin]
+  mint image update --previous PATH --descriptor PATH --asset SHA256=PATH [...] [--password-stdin]
+  mint image prune --obsolete APPROVAL_ID [--obsolete APPROVAL_ID...] [--password-stdin]
 
 Paths must be absolute. Assets are verified plain tar archives, never host scripts.
 Staging does not approve. Explicit approval or update does not certify an MXC image.
@@ -55,8 +55,10 @@ func runImage(args []string, stdin io.Reader, stdout, stderr io.Writer) (returne
 	flags.SetOutput(io.Discard)
 	var descriptorPath, previousPath string
 	var assets, obsolete imageValues
+	var passwordStdin bool
 	flags.StringVar(&descriptorPath, "descriptor", "", "")
 	flags.StringVar(&previousPath, "previous", "", "")
+	flags.BoolVar(&passwordStdin, "password-stdin", false, "")
 	flags.Var(&assets, "asset", "")
 	flags.Var(&obsolete, "obsolete", "")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
@@ -116,7 +118,13 @@ func runImage(args []string, stdin io.Reader, stdout, stderr io.Writer) (returne
 	if err != nil {
 		return err
 	}
-	v, err := vault.Unlock(directory, passwordPrompter{terminalPrompter{stdin: stdin, stderr: stderr}})
+	var password vault.Prompter = passwordPrompter{terminalPrompter{stdin: stdin, stderr: stderr}}
+	if passwordStdin {
+		source := vault.NewStdinPrompter(stdin)
+		defer source.Close()
+		password = source
+	}
+	v, err := vault.Unlock(directory, password)
 	if err != nil {
 		return err
 	}
@@ -128,7 +136,7 @@ func runImage(args []string, stdin io.Reader, stdout, stderr io.Writer) (returne
 	defer key.Destroy()
 	keyBytes := []byte(key.Reveal())
 	defer clear(keyBytes)
-	store, err := environment.Open(filepath.Join(directory, "environments"), keyBytes)
+	store, err := openEnvironmentStore(directory, keyBytes)
 	if err != nil {
 		return err
 	}
@@ -159,6 +167,14 @@ func runImage(args []string, stdin io.Reader, stdout, stderr io.Writer) (returne
 		}
 	}
 	return json.NewEncoder(stdout).Encode(result)
+}
+
+func openEnvironmentStore(directory string, key []byte) (*environment.Store, error) {
+	path := filepath.Join(directory, "environments")
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, errors.New("cannot initialize environment storage")
+	}
+	return environment.Open(path, key)
 }
 
 func readEnvironmentDescriptor(path string) (environment.Descriptor, error) {

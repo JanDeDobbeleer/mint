@@ -59,6 +59,30 @@ Configure WSLC with image name
 the absolute rootfs tar path and a private existing local storage directory.
 The executor uses a unique internal image tag to avoid cached-image reuse.
 
+## Approve the environment
+
+The daemon reads `.mint/environment.yaml` from the repository's default
+branch. For the certified image, its contents can be:
+
+```yaml
+version: 1
+architecture: arm64
+rootfs_sha256: a3c18d2887d3d692d8b5fadedc543d6784e3e1dd722f2805a0ef7d9ea4443636
+```
+
+Save a local copy as an absolute path, then stage and approve it:
+
+```powershell
+mint image stage --descriptor C:\trusted\environment.yaml `
+  --asset 'a3c18d2887d3d692d8b5fadedc543d6784e3e1dd722f2805a0ef7d9ea4443636=C:\trusted\mint-wslc-rootfs.tar'
+mint image approve --descriptor C:\trusted\environment.yaml
+```
+
+The commands prompt for the Mint master password. `--password-stdin` is
+available for noninteractive use; do not put passwords in arguments or
+scripts. Staging and approval do not certify another image or host profile.
+The configured `image_tar` still points to the original verified archive.
+
 ## Paths and verification
 
 Commands use guest paths such as `/usr/local/go/bin/go`. Working directories
