@@ -539,8 +539,9 @@ A separate live analyst/coder run completed its offline checks and published a d
 [`JanDeDobbeleer/test#3`](https://github.com/JanDeDobbeleer/test/pull/3), without merging it.
 These results do not certify other images, Linux or macOS.
 
-Release packaging of the helper, matching DLL, rootfs and third-party notices remains unfinished. Durable retries,
-recovery and cleanup also need further verification before release.
+Release packaging of the helper, matching DLL, rootfs and third-party notices remains unfinished. The rootfs includes
+GPL-licensed Alpine packages, including BusyBox and apk-tools, so redistribution also needs their corresponding source
+and build materials. Durable retries, recovery and cleanup also need further verification before release.
 
 ## Starting prompt for the implementation session
 
