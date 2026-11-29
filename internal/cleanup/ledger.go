@@ -20,6 +20,8 @@ import (
 var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errBusy = errors.New("cleanup is already running")
 
+const ledgerDirectory = "cleanup-ledger-v2"
+
 type record struct {
 	Identity string `json:"identity"`
 	Path     string `json:"path"`
@@ -59,14 +61,14 @@ func New(stateDir, tempDir string, key []byte) (*Manager, error) {
 		return nil, err
 	}
 	defer func() { _ = parent.Close() }()
-	if err := parent.Mkdir("cleanup-ledger", 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := parent.Mkdir(ledgerDirectory, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
-	info, err := parent.Lstat("cleanup-ledger")
+	info, err := parent.Lstat(ledgerDirectory)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("cleanup ledger is not a private directory")
 	}
-	root, err := parent.OpenRoot("cleanup-ledger")
+	root, err := parent.OpenRoot(ledgerDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +102,7 @@ func (m *Manager) encode(r record) ([]byte, error) {
 		return nil, err
 	}
 	mac := hmac.New(sha256.New, m.key)
-	_, _ = mac.Write([]byte("mint:cleanup-ledger:v1\x00"))
+	_, _ = mac.Write([]byte("mint:cleanup-ledger:v2\x00"))
 	_, _ = mac.Write(payload)
 	return json.Marshal(envelope{Record: r, MAC: hex.EncodeToString(mac.Sum(nil))})
 }

@@ -257,8 +257,8 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	require.NoError(t, err)
 	if options.Cleanup != nil {
 		require.Len(t, entries, 1)
-		require.Equal(t, "cleanup-ledger", entries[0].Name())
-		ledger, err := os.ReadDir(filepath.Join(options.StateDirectory, "cleanup-ledger"))
+		require.Equal(t, "cleanup-ledger-v2", entries[0].Name())
+		ledger, err := os.ReadDir(filepath.Join(options.StateDirectory, "cleanup-ledger-v2"))
 		require.NoError(t, err)
 		require.Len(t, ledger, 1)
 		require.Equal(t, "sweep.lock", ledger[0].Name())

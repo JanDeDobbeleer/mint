@@ -145,7 +145,7 @@ func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 		require.NoError(t, worker.options.Cleanup.Sweep())
 		require.DirExists(t, workspace)
 		require.DirExists(t, controller)
-		ledger, err := os.ReadDir(filepath.Join(controllerRoot, "cleanup-ledger"))
+		ledger, err := os.ReadDir(filepath.Join(controllerRoot, "cleanup-ledger-v2"))
 		require.NoError(t, err)
 		require.Len(t, ledger, 2)
 		for _, entry := range ledger {

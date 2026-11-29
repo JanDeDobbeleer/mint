@@ -230,7 +230,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	var reporting sync.Mutex
 	var cleanupManager *cleanup.Manager
 	if runtime.GOOS == "windows" {
-		cleanupSecret, err := store.DeriveKey("mint:cleanup-ledger:v1", 32)
+		cleanupSecret, err := store.DeriveKey("mint:cleanup-ledger:v2", 32)
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,10 @@ package cleanup
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,6 +69,33 @@ func TestSweepRejectsChangedDirectoryAndForgedRecords(t *testing.T) {
 	err = m.Sweep()
 	require.Error(t, err)
 	require.FileExists(t, filepath.Join(target, "keep"))
+}
+
+func TestSweepDoesNotTrustPreviousLedgerRecords(t *testing.T) {
+	m, stateDir, tempDir, key := testManager(t)
+	target, err := os.MkdirTemp(tempDir, "mint-workspace-")
+	require.NoError(t, err)
+	entry, err := m.Begin(target, "workspace")
+	require.NoError(t, err)
+	r := entry.record
+	r.Phase = "ready"
+	payload, err := json.Marshal(r)
+	require.NoError(t, err)
+	mac := hmac.New(sha256.New, key)
+	_, err = mac.Write([]byte("mint:cleanup-ledger:v1\x00"))
+	require.NoError(t, err)
+	_, err = mac.Write(payload)
+	require.NoError(t, err)
+	data, err := json.Marshal(envelope{Record: r, MAC: hex.EncodeToString(mac.Sum(nil))})
+	require.NoError(t, err)
+	old := filepath.Join(stateDir, "cleanup-ledger")
+	require.NoError(t, os.Mkdir(old, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(old, r.Token+".ready"), data, 0o600))
+	require.NoError(t, m.Sweep())
+	require.DirExists(t, target)
+	require.NoError(t, m.root.WriteFile(r.Token+".ready", data, 0o600))
+	require.ErrorContains(t, m.Sweep(), "authentication failed")
+	require.DirExists(t, target)
 }
 
 func TestFinishRemovesOwnedDirectory(t *testing.T) {

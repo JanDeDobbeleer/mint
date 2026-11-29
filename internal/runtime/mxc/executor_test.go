@@ -64,6 +64,10 @@ func TestMain(m *testing.M) {
 		if strings.Contains(req.Path, "cancel-fixture") {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 		}
+		if strings.Contains(req.Path, "cancel-fixture-warning") {
+			warning := "MXC warnings: teardown failed"
+			resp.Error = &warning
+		}
 		send(resp)
 		os.Exit(0)
 	}
@@ -137,6 +141,16 @@ func TestCancelClosesOwner(t *testing.T) {
 	_, err := e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: commandPath("cancel-fixture")}})
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestCancelWithCleanupWarningIsUnverified(t *testing.T) {
+	e := fixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err := e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: commandPath("cancel-fixture-warning")}})
+	if !errors.Is(err, core.ErrUnverifiedShutdown) {
+		t.Fatalf("cleanup warning did not mark shutdown as unverified: %v", err)
 	}
 }
 
@@ -295,8 +309,8 @@ func TestWSLCHostWorkingDirectoryAndGrants(t *testing.T) {
 	p := policy()
 	p.Filesystem.ReadOnly = []string{work}
 	req := runtime.ExecRequest{Policy: p, Command: core.Command{Path: "/bin/true", Dir: work}}
-	if _, err := e.Exec(context.Background(), req); err != nil {
-		t.Fatalf("valid host directory rejected: %v", err)
+	if _, err := e.Exec(context.Background(), req); err == nil || !strings.Contains(err.Error(), "WSLC is disabled") {
+		t.Fatalf("valid host directory did not reach the WSLC safety gate: %v", err)
 	}
 	req.Command.Dir = root
 	if _, err := e.Exec(context.Background(), req); err == nil {
@@ -315,6 +329,21 @@ func TestWSLCHostWorkingDirectoryAndGrants(t *testing.T) {
 		if _, err := e.Exec(context.Background(), req); err == nil {
 			t.Fatal("accepted guest path as host working directory")
 		}
+	}
+}
+
+func TestWSLCFailsClosedBeforeStartingHelper(t *testing.T) {
+	e := fixture(t)
+	e.config.Backend = "wslc"
+	if err := e.Preflight(t.Context(), policy()); err == nil || !strings.Contains(err.Error(), "WSLC is disabled") {
+		t.Fatalf("WSLC preflight did not fail closed: %v", err)
+	}
+	_, err := e.Exec(t.Context(), runtime.ExecRequest{Policy: policy(), Command: core.Command{Path: "/bin/true"}})
+	if err == nil || !strings.Contains(err.Error(), "WSLC is disabled") {
+		t.Fatalf("WSLC execution did not fail closed: %v", err)
+	}
+	if errors.Is(err, core.ErrUnverifiedShutdown) {
+		t.Fatalf("no helper was started, but shutdown was marked unverified: %v", err)
 	}
 }
 

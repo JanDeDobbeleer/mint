@@ -534,7 +534,16 @@ Controller native capability probes pass for online readers and offline-tool cod
 Protocol, broker, publication and checkpoint integration tests use fakes/local fixtures. The confined Windows ARM64
 WSLC profile also passed actual offline command/Go, filesystem, network, IPC and cancellation probes, plus a real
 flow/broker Go-check fixture and the `mint run` capability preflight. That result is pinned to its image/DLL hashes,
-WSL/kernel and SDK contract. A live App test approved and merged an exact-head PR into a temporary scratch branch.
+WSL/kernel and SDK contract. **WSLC execution is currently disabled:** the pinned SDK can report a successful
+process wait after container teardown fails without exposing that failure through its warning API.
+The [pinned WSLC wait](https://github.com/microsoft/mxc/blob/c66201839d63cae2239db5e92f1f1d6076cf5181/src/mxc-sdk/src/backends/wslc/common/sandbox.rs#L672-L676)
+records the teardown failure internally, while its diagnostic does not use the
+[warning channel](https://github.com/microsoft/mxc/blob/c66201839d63cae2239db5e92f1f1d6076cf5181/src/mxc-sdk/src/core/mxc_common/logger.rs#L534-L543).
+Until that is fixed and re-certified, Mint cannot safely conclude that descendants have stopped or that a workspace is stable.
+The Copilot SDK likewise confirms the direct CLI process exit, not the exit of every descendant. Mint therefore
+retains controller resources and reports an unverified shutdown after real controller sessions until process-tree
+ownership and shutdown are verifiable.
+A live App test approved and merged an exact-head PR into a temporary scratch branch.
 A separate live analyst/coder run completed its offline checks and published a draft in
 [`JanDeDobbeleer/test#3`](https://github.com/JanDeDobbeleer/test/pull/3), without merging it.
 These results do not certify other images, Linux or macOS.
@@ -549,7 +558,9 @@ every 15 minutes; collectors verify directory identity and use a shared lock. Ac
 untracked leftovers and entries with changed identities are retained for inspection. Abrupt termination can leave
 active entries behind, and a crash before registration can leave an empty untracked directory. Do not automatically
 delete these until ownership, process-tree liveness and exclusive cleanup can be verified without relying on directory
-names or reusable PIDs. A Windows Job Object alone cannot prove that a WSLC guest has stopped.
+names or reusable PIDs. The original `cleanup-ledger` is retained and never swept by the new
+`cleanup-ledger-v2`, because it may contain ready records issued before the SDK teardown flaw was identified.
+A Windows Job Object alone cannot prove that a WSLC guest has stopped.
 
 ## Starting prompt for the implementation session
 
@@ -579,8 +590,9 @@ names or reusable PIDs. A Windows Job Object alone cannot prove that a WSLC gues
 > config files or flag values.
 >
 > **Next implementation slices when authorized:** finish durable retry, recovery and cleanup,
-> then package and verify the certified runtime and its notices. The selected Windows ARM64 WSLC profile is certified;
-> other hosts remain gated. App authentication, signed journals, routing and native integration gates are implemented.
+> then package and verify the runtime and its notices. The previously tested Windows ARM64 WSLC profile is gated until
+> teardown attestation is fixed and re-certified; other hosts remain gated. App authentication, signed journals,
+> routing and native integration gates are implemented.
 > M1/M2 are done; do not repeat their extraction. Keep the existing launcher behaviour and assertions.
 > Record which requests the actual host can enforce, not just which fields the schema accepts.
 >
