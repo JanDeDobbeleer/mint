@@ -1,6 +1,11 @@
 # Split-plane daemon configuration. No secret values, host hooks, or online command profiles.
 version: 2
 
+# Optional offline App enrolment; does not activate App authentication in mint run.
+# github_app:
+#   issuer: Iv1.example
+#   installation_id: 42
+
 execution:
   backend: wslc
   image: mint-wslc-offline:a3c18d2887d3d692d8b5fadedc543d6784e3e1dd722f2805a0ef7d9ea4443636
@@ -51,6 +56,7 @@ agents:
 projects:
   example:
     repo: github.com/owner/repository
+    # repository_id: 123  # Required for every project when github_app is configured.
     runs_on: mxc
     sandbox: build
     staged: true

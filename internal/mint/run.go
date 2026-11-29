@@ -134,6 +134,9 @@ func parseRunOptions(args []string, stderr io.Writer) (runOptions, error) {
 		}
 	}
 	if options.githubCredential != "" {
+		if options.githubCredential == vault.GitHubAppPrivateKey {
+			return options, errors.New("app private keys cannot be used as GitHub PAT credentials")
+		}
 		if strings.HasPrefix(options.githubCredential, "github_pat_") || strings.HasPrefix(options.githubCredential, "ghp_") {
 			return options, errors.New("provide a vault credential name, not a GitHub token")
 		}

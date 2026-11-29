@@ -18,6 +18,7 @@ const DaemonVersion = 2
 
 // Config is the whole operator configuration.
 type Config struct {
+	GitHubApp      *GitHubApp          `yaml:"github_app"`
 	Execution      Execution           `yaml:"execution"`
 	StateDirectory string              `yaml:"state_directory"`
 	Hooks          Hooks               `yaml:"hooks"`
@@ -32,6 +33,12 @@ type Config struct {
 	Retry          Retry               `yaml:"retry"`
 	StallTimeout   time.Duration       `yaml:"stall_timeout"`
 	Version        int                 `yaml:"version"`
+}
+
+// GitHubApp contains only public identifiers. Its private key is a named vault credential.
+type GitHubApp struct {
+	Issuer         string `yaml:"issuer"`
+	InstallationID int64  `yaml:"installation_id"`
 }
 
 // Limits caps concurrency. Zero means unset (the defaults apply).
@@ -133,14 +140,15 @@ type Execution struct {
 
 // Project binds a repository to a runtime, a sandbox, trusted senders and an integration strategy.
 type Project struct {
-	Output      *OutputPolicy `yaml:"output"`
-	Repo        string        `yaml:"repo"`
-	RunsOn      string        `yaml:"runs_on"`
-	Sandbox     string        `yaml:"sandbox"`
-	Senders     []Sender      `yaml:"senders"`
-	Checks      []Check       `yaml:"checks"`
-	Integration Integration   `yaml:"integration"`
-	Staged      bool          `yaml:"staged"`
+	Output       *OutputPolicy `yaml:"output"`
+	Repo         string        `yaml:"repo"`
+	RunsOn       string        `yaml:"runs_on"`
+	Sandbox      string        `yaml:"sandbox"`
+	Senders      []Sender      `yaml:"senders"`
+	Checks       []Check       `yaml:"checks"`
+	Integration  Integration   `yaml:"integration"`
+	RepositoryID int64         `yaml:"repository_id"`
+	Staged       bool          `yaml:"staged"`
 }
 
 // Sender maps a verified identity to a trust tier.

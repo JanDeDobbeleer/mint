@@ -243,6 +243,23 @@ are not accepted as equivalent.
 Wait/approval stages, custom repository prompts, service-dependent tests and automatic source routing
 are not silently emulated.
 
+### GitHub App enrolment
+
+Configure optional `github_app.issuer` (App client ID or application ID) and `github_app.installation_id` in
+the version 2 YAML. Each project also needs a positive, unique `repository_id`. These are public identifiers;
+the private key must never appear in YAML, flags or arguments.
+
+```powershell
+mint app enroll --config C:\mint\mint.yaml
+```
+
+Paste the RSA PEM key at the hidden prompt. Enrolment accepts unencrypted PKCS1/PKCS8 keys of at least 2048 bits,
+stores `github-app-private-key` in the encrypted vault, and asks before replacing an existing key.
+It never rewrites configuration or contacts GitHub. `--password-stdin` reads only the master password from stdin.
+This validates key material, not App ownership, installation access or endpoint permissions.
+App authentication/client wiring is still unfinished; `mint run --github-credential` remains PAT-backed.
+App private keys cannot be selected as controller credentials or GitHub PAT credentials.
+
 ## Credentials
 
 Mint keeps named credentials in the same encrypted store as repository tokens, under the same master password:

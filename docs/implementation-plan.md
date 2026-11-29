@@ -278,7 +278,7 @@ wrong-key entries trigger an unconditional authenticated read. `no-store` respon
 Requests are serialized per client; writes are spaced by one second and are never automatically retried.
 Retry-After/primary-limit cooldowns and per-generation rate metrics are exposed to the future dispatcher.
 Local fixtures cover persistence, scope and redirect denial, cache tampering, budgets, write cancellation and
-rate limits. Source polling, shared daemon dispatch, cache pruning, App enrolment and action-client migration
+rate limits. Source polling, shared daemon dispatch, cache pruning, App authentication and action-client migration
 remain separate slices; no live GitHub behavior is certified by these fixtures.
 
 **Goal**: execute `issue-to-pr` once against a real or fake GitHub using the MXC runtime and a host-side PAT. First
@@ -368,14 +368,19 @@ on a Docker-free host. These are release gates for this profile, not claims sati
 
 **Prerequisite**: M4. M5 is additionally required for projects selecting Linux-on-Windows WSLC.
 
-**Status: identity foundation implemented.** `internal/identity` signs RS256 JWTs using the standard library
+**Status: identity foundation and offline enrolment implemented.** `internal/identity` signs RS256 JWTs using the standard library
 and accepts a vault-loaded private key, explicit issuer and installation ID. Installation tokens are narrowed
 to one numeric repository ID and a fixed orchestrator/push/merge permission set. Active same-scope operations
 share leases; tokens rotate before expiry and are revoked when the last lease finishes. Failed revocations stay
 owned for shutdown retries. Token generations support future conditional-request cache keys.
 Local HTTP fixtures cover scope expansion, redirects, malformed responses, expiry, concurrent minting,
 revocation retries and secret redaction. No live App permissions, bot identity or ruleset bypass is certified.
-Enrolment/configuration, CLI wiring, source polling, claims, reconciliation and `mint serve` are not implemented.
+`mint app enroll` validates optional non-secret `github_app` configuration and unique positive project repository
+IDs, reads the RSA key through the existing hidden credential prompts, and stores it in the encrypted vault
+without changing configuration. It confirms replacement and refuses weak keys before changing a stored credential.
+The command never contacts GitHub; App ownership/installation and endpoint permissions remain unverified.
+App keys cannot be selected as controller credentials or as the local flow's PAT.
+App authentication/client wiring, source polling, claims, reconciliation and `mint serve` are not implemented.
 The PAT-backed local flow and interactive launcher remain unchanged.
 
 **Goal**: the daemon reacts to GitHub activity end to end.
@@ -523,7 +528,7 @@ The local publisher uses a separately named fine-grained PAT and writes a signed
 Git. Publication requires actual check success on the same snapshot; no merge authority is implemented. Local
 manual checkpoints are an explicit exception to the future automatic daemon's GitHub-only durable authority.
 The App token provider and conditional GitHub transport foundations are implemented but not wired into local runs.
-App enrolment/claims, webhook
+App authentication/claims, webhook
 polling, scheduling/reconciliation, approval/merge and managed environment provisioning remain unimplemented
 M4+ work. See S12 for actual runtime/controller probes and backend enablement gates.
 
@@ -560,7 +565,7 @@ WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certi
 > the first source after GitHub is email over IMAP; secrets are never in
 > config files or flag values.
 >
-> **Next implementation slices when authorized:** add App enrolment/configuration and wire the trusted GitHub clients,
+> **Next implementation slices when authorized:** wire App authentication and the trusted GitHub clients,
 > then the remaining M4 claims and reconciliation. The selected Windows ARM64 WSLC profile is certified;
 > other hosts remain gated. M3b/M3c contracts, local flow routing, handoff validation and the App token
 > provider foundation are implemented.

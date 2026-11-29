@@ -225,6 +225,7 @@ func (c *Config) validate(opts Options) []error {
 	if c.Version == DaemonVersion {
 		c.validateExecution(&p)
 	}
+	c.validateGitHubApp(&p)
 	c.validateNetwork(&p)
 	c.validateSandboxes(&p)
 	c.validateAgents(&p, opts)
@@ -322,6 +323,9 @@ func (c *Config) validateAgents(p *problems, opts Options) {
 			p.add(path+".sandbox", "unknown sandbox profile %q", a.Sandbox)
 		}
 		if c.Version == DaemonVersion {
+			if a.Credential == "github-app-private-key" {
+				p.add(path+".credential", "App private keys cannot be controller credentials")
+			}
 			if err := a.ToolPolicy().Validate(); err != nil {
 				p.add(path, "%s", err)
 			}
@@ -381,10 +385,23 @@ var (
 
 func (c *Config) validateProjects(p *problems, opts Options) {
 	repos := map[string]string{}
+	ids := map[int64]string{}
 	for _, name := range sortedKeys(c.Projects) {
 		pr := c.Projects[name]
 		path := "projects." + name
 		nameOK(p, path, name)
+		if pr.RepositoryID < 0 || (c.GitHubApp != nil && pr.RepositoryID == 0) {
+			p.add(path+".repository_id", "App projects require a positive numeric repository ID")
+		}
+		if pr.RepositoryID > 0 {
+			if c.Version != DaemonVersion {
+				p.add(path+".repository_id", "repository IDs require version 2")
+			}
+			if other, exists := ids[pr.RepositoryID]; exists {
+				p.add(path+".repository_id", "already used by project %q", other)
+			}
+			ids[pr.RepositoryID] = name
+		}
 		if !repoPattern.MatchString(pr.Repo) {
 			p.add(path+".repo", "must look like github.com/owner/name")
 		} else if other, dup := repos[strings.ToLower(pr.Repo)]; dup {

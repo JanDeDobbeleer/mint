@@ -91,6 +91,10 @@ func parseCredsArgs(args []string, allowPasswordStdin bool) (name string, passwo
 }
 
 func (e credsEnv) add(args []string) error {
+	return e.addChecked(args, nil)
+}
+
+func (e credsEnv) addChecked(args []string, check func(core.Secret) error) error {
 	name, passwordStdin, err := parseCredsArgs(args, true)
 	if err != nil {
 		return err
@@ -116,7 +120,8 @@ func (e credsEnv) add(args []string) error {
 	defer v.Close()
 
 	replace := false
-	if _, err := v.Get(name); err == nil {
+	if current, err := v.Get(name); err == nil {
+		current.Destroy()
 		confirmed, err := e.prompts.confirm("Credential " + name + " already exists. Replace it? Type yes to replace [no]: ")
 		if err != nil {
 			return err
@@ -142,6 +147,11 @@ func (e credsEnv) add(args []string) error {
 		return err
 	}
 	defer value.Destroy()
+	if check != nil {
+		if err := check(value); err != nil {
+			return err
+		}
+	}
 	if err := spec.Check(value.Reveal()); err != nil {
 		return fmt.Errorf("invalid %s: %w", name, err)
 	}
