@@ -525,19 +525,22 @@ Rust MXC helper. `mint run` supplies version 2 validation, private byte-copy sta
 bounded context relay/retries, signed nonterminal local resume and trusted draft PR publication. The existing
 interactive launcher and version 1 compilers remain compatibility paths, not fallbacks for local flows.
 
-The local publisher uses a separately named fine-grained PAT and writes a signed GitHub state comment without host
-Git. Publication requires actual check success on the same snapshot; no merge authority is implemented. Local
-manual checkpoints are an explicit exception to the future automatic daemon's GitHub-only durable authority.
-The App token provider and conditional GitHub transport foundations are implemented but not wired into local runs.
-App authentication/claims, webhook
-polling, scheduling/reconciliation, approval/merge and managed environment provisioning remain unimplemented
-M4+ work. See S12 for actual runtime/controller probes and backend enablement gates.
+The authenticated daemon uses repository-scoped App credentials, signed GitHub journals, polling,
+scheduled integration, native approval gates and explicitly approved local environment assets.
+Publication requires successful offline checks on the same workspace snapshot. Local manual checkpoints remain
+separate from the daemon's durable journal.
 
 Controller native capability probes pass for online readers and offline-tool coders without model calls.
 Protocol, broker, publication and checkpoint integration tests use fakes/local fixtures. The confined Windows ARM64
 WSLC profile also passed actual offline command/Go, filesystem, network, IPC and cancellation probes, plus a real
 flow/broker Go-check fixture and the `mint run` capability preflight. That result is pinned to its image/DLL hashes,
-WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certification must not be inferred.
+WSL/kernel and SDK contract. A live App test approved and merged an exact-head PR into a temporary scratch branch.
+A separate live analyst/coder run completed its offline checks and published a draft in
+[`JanDeDobbeleer/test#3`](https://github.com/JanDeDobbeleer/test/pull/3), without merging it.
+These results do not certify other images, Linux or macOS.
+
+Release packaging of the helper, matching DLL, rootfs and third-party notices remains unfinished. Durable retries,
+recovery and cleanup also need further verification before release.
 
 ## Starting prompt for the implementation session
 
@@ -555,9 +558,9 @@ WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certi
 >
 > **Settled decisions you must not reopen:** GitHub App identity for all roles with per-use installation tokens; Mint
 > always pushes and the agent never holds a GitHub credential; approval is GitHub's native review on the current head SHA;
-> integration is a per-project strategy (`merge` or `next-branch`) and is the only merge path; GitHub is the only durable
-> state (a signed state comment on the PR), with no run database; the Copilot session ID is stored in that comment and
-> resumed locally on one Windows machine (no cross-machine resume); Go keeps the online controller/model connection
+> integration is a per-project strategy (`merge` or `next-branch`) and is the only merge path; GitHub is the durable
+> authority for signed run journals, with no run database. Restart uses fresh controllers and signed checkpoints;
+> Go keeps the online controller/model connection
 > and role-bound read/fetch/edit/finish tools, while every shell/build/test runs in offline MXC through a small Rust helper.
 > Analysts can fetch/read but never execute/edit; coders can edit and request offline commands but cannot fetch.
 > All credentials/controller homes stay outside commands. No Docker, custom-proxy or gateway requirement.
@@ -566,16 +569,15 @@ WSL/kernel and SDK contract. Live GitHub/App, other images and Linux/macOS certi
 > the first source after GitHub is email over IMAP; secrets are never in
 > config files or flag values.
 >
-> **Next implementation slices when authorized:** wire App authentication and the trusted GitHub clients,
-> then the remaining M4 claims and reconciliation. The selected Windows ARM64 WSLC profile is certified;
-> other hosts remain gated. M3b/M3c contracts, local flow routing, handoff validation and the App token
-> provider foundation are implemented.
+> **Next implementation slices when authorized:** finish durable retry, recovery and cleanup,
+> then package and verify the certified runtime and its notices. The selected Windows ARM64 WSLC profile is certified;
+> other hosts remain gated. App authentication, signed journals, routing and native integration gates are implemented.
 > M1/M2 are done; do not repeat their extraction. Keep the existing launcher behaviour and assertions.
 > Record which requests the actual host can enforce, not just which fields the schema accepts.
 >
 > **Do not start** production runtime/controller work until the respective spikes pass; do not start M4 until M3b/M3c's
-> offline execution and broker-only controller gates pass. Live GitHub identity/merge still needs scratch-repo gates; M5's WSLC gates
-> apply to Linux-on-Windows projects. Where the design marks
+> offline execution and broker-only controller gates pass. Scratch GitHub identity, exact-head merge and a live draft workflow
+> have been exercised; M5's WSLC gates apply to Linux-on-Windows projects. Where the design marks
 > something `[U]` (unverified), add a test or a version gate instead of assuming it.
 >
 > **Conventions:** Go 1.27.4; Conventional Commits (CI runs commitlint); before each commit run `modernize ./...`,
