@@ -136,12 +136,19 @@ func stageFilesWithCleanup(files map[string]source.File, remove func(string) err
 	return directory, nil
 }
 
-func sourceRetryState(err error) string {
+func recoveryFailureState(err error) string {
 	var fatal interface{ NonRetryable() }
-	if errors.As(err, &fatal) {
+	if errors.As(err, &fatal) || errors.Is(err, journal.ErrCommitted) || errors.Is(err, journal.ErrConflict) ||
+		errors.Is(err, journal.ErrInvalid) || errors.Is(err, journal.ErrCleanup) || errors.Is(err, journal.ErrMergePending) {
 		return "attention"
 	}
-	return "retry"
+	if errors.Is(err, journal.ErrLease) {
+		return "retry"
+	}
+	if _, retryable := core.RetryDelay(err); retryable {
+		return "retry"
+	}
+	return "attention"
 }
 
 func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resultErr error) {
@@ -165,7 +172,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	if issue > 0 {
 		current, err := binding.Source.Thread(ctx, int(issue))
 		if err != nil {
-			return sourceRetryState(err), err
+			return recoveryFailureState(err), err
 		}
 		if current.Attrs["state"] != "open" {
 			return "stopped", nil
@@ -181,7 +188,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	if errors.Is(err, journal.ErrNotFound) {
 		initial, readErr := binding.Source.DefaultSnapshot(ctx)
 		if readErr != nil {
-			return sourceRetryState(readErr), readErr
+			return recoveryFailureState(readErr), readErr
 		}
 		if issue == 0 && job.Event.Source == "cron" {
 			trigger := scheduledJob(job.Project, job.Flow, job.Event.Body)
@@ -197,10 +204,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		}
 	}
 	if err != nil {
-		if _, retryable := core.RetryDelay(err); retryable {
-			return sourceRetryState(err), err
-		}
-		return "attention", err
+		return recoveryFailureState(err), err
 	}
 	if record.State.Flow != job.Flow {
 		return "attention", errors.New("workflow does not match its signed claim")
@@ -214,12 +218,12 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		}
 		record, err = binding.Journal.Takeover(ctx, record)
 		if err != nil {
-			return sourceRetryState(err), err
+			return recoveryFailureState(err), err
 		}
 	}
 	record, err = binding.Journal.Renew(ctx, record)
 	if err != nil {
-		return sourceRetryState(err), err
+		return recoveryFailureState(err), err
 	}
 	codeHead, baseHead := record.Head, record.State.Base
 	checkpointBytes := slices.Clone(record.Checkpoint)
@@ -284,14 +288,11 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	}()
 	files, err := binding.Source.Files(ctx, codeHead)
 	if err != nil {
-		return sourceRetryState(err), err
+		return recoveryFailureState(err), err
 	}
 	baseline, err := binding.Source.Files(ctx, baseHead)
 	if err != nil {
-		if _, retryable := core.RetryDelay(err); retryable {
-			return "retry", err
-		}
-		return "attention", err
+		return recoveryFailureState(err), err
 	}
 	workspace, err := stageFiles(files)
 	if err != nil {
@@ -453,17 +454,11 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	result, runErr := engine.Run(ctx)
 	select {
 	case err := <-heartbeatErr:
-		if _, retryable := core.RetryDelay(err); retryable {
-			return "retry", err
-		}
-		return "attention", err
+		return recoveryFailureState(err), err
 	default:
 	}
 	if failedPersistence {
-		if _, retryable := core.RetryDelay(persistenceErr); retryable {
-			return "retry", fmt.Errorf("workflow checkpoint failed: %w", persistenceErr)
-		}
-		return "attention", fmt.Errorf("workflow checkpoint failed: %w", persistenceErr)
+		return recoveryFailureState(persistenceErr), fmt.Errorf("workflow checkpoint failed: %w", persistenceErr)
 	}
 	if result != nil && result.Task.Status.State == a2a.TaskStateInputRequired {
 		if errors.Is(runErr, flow.ErrRetry) {
