@@ -129,6 +129,14 @@ func (e ErrRateLimited) RetryDelay() (time.Duration, bool) {
 	return max(e.RetryAfter, 0), true
 }
 
+// ErrTransient reports a sanitized retryable remote failure.
+type ErrTransient struct{ After time.Duration }
+
+func (ErrTransient) Error() string { return "temporary remote failure" }
+func (e ErrTransient) RetryDelay() (time.Duration, bool) {
+	return max(e.After, 0), true
+}
+
 // RetryDelay identifies explicitly transient failures without exposing their details.
 func RetryDelay(err error) (time.Duration, bool) {
 	var fatal interface{ NonRetryable() }

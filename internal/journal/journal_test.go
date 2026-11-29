@@ -619,6 +619,73 @@ func TestScheduledRunWithoutIssue(t *testing.T) {
 	}
 }
 
+func TestScheduledClaimPersistsImmutableTrigger(t *testing.T) {
+	_, j, base := setup(t)
+	for _, invalid := range []string{"", "2026-01-01", "2026-01-01T00:00:00.1Z", "2026-01-01T00:00:00+00:00"} {
+		_, err := j.ClaimScheduled(t.Context(), "invalid", base, "review", config, invalid)
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid trigger %q: %v", invalid, err)
+		}
+	}
+	const trigger = "2026-01-01T01:00:00+01:00"
+	rec, err := j.ClaimScheduled(t.Context(), "scheduled", base, "review", config, trigger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err = j.Load(t.Context(), "scheduled", 0, config)
+	if err != nil || rec.State.ScheduledAt != trigger {
+		t.Fatalf("load scheduled trigger: %q, %v", rec.State.ScheduledAt, err)
+	}
+	next := rec.State
+	next.ScheduledAt = "2026-01-02T01:00:00+01:00"
+	if _, err := j.SaveWorkspace(t.Context(), rec, next, nil, nil, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("modified trigger: %v", err)
+	}
+	rec, err = j.Renew(t.Context(), rec)
+	if err != nil || rec.State.ScheduledAt != trigger {
+		t.Fatalf("renew scheduled trigger: %q, %v", rec.State.ScheduledAt, err)
+	}
+}
+
+func TestScheduledTriggerCannotChangeInSignedHistory(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		t.Run(strconv.FormatBool(renew), func(t *testing.T) {
+			f, j, base := setup(t)
+			rec, err := j.ClaimScheduled(t.Context(), "scheduled", base, "review", config, "2026-01-01T00:00:00Z")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if renew {
+				rec, err = j.Renew(t.Context(), rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := f.commits[rec.JournalHead]
+			dir := f.trees[c.Tree.SHA][".mint"].SHA
+			dir = f.trees[dir]["runs"].SHA
+			dir = f.trees[dir][rec.State.Run].SHA
+			blob := f.trees[dir]["manifest"].SHA
+			var envelope manifestEnvelope
+			if err := json.Unmarshal(f.blobs[blob], &envelope); err != nil {
+				t.Fatal(err)
+			}
+			s, err := state.Decode(envelope.Payload.State, j.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.ScheduledAt = "2026-01-02T00:00:00Z"
+			f.blobs[blob], err = j.manifest(s, envelope.Payload.Parent, envelope.Payload.PreviousCode, envelope.Payload.Chunks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.Load(t.Context(), "scheduled", 0, config); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("changed signed trigger: %v", err)
+			}
+		})
+	}
+}
+
 func TestNormalizedRunKey(t *testing.T) {
 	f, j, base := setup(t)
 	key := RunKey("acme/mint:review:1")

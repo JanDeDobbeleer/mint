@@ -175,7 +175,15 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		if readErr != nil {
 			return sourceRetryState(readErr), readErr
 		}
-		record, err = binding.Journal.Claim(ctx, run, initial.Head, issue, job.Flow, w.options.ConfigDigest)
+		if issue == 0 && job.Event.Source == "cron" {
+			trigger := scheduledJob(job.Project, job.Flow, job.Event.Body)
+			if trigger.Run != run || job.Event.ID != trigger.Event.ID {
+				return "attention", errors.New("scheduled run has an invalid trigger")
+			}
+			record, err = binding.Journal.ClaimScheduled(ctx, run, initial.Head, job.Flow, w.options.ConfigDigest, job.Event.Body)
+		} else {
+			record, err = binding.Journal.Claim(ctx, run, initial.Head, issue, job.Flow, w.options.ConfigDigest)
+		}
 		if errors.Is(err, journal.ErrClaimed) || errors.Is(err, journal.ErrCommitted) {
 			record, err = binding.Journal.Load(ctx, run, issue, w.options.ConfigDigest)
 		}
@@ -185,6 +193,9 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 			return sourceRetryState(err), err
 		}
 		return "attention", err
+	}
+	if record.State.Flow != job.Flow {
+		return "attention", errors.New("workflow does not match its signed claim")
 	}
 	if record.State.Stage == "done" {
 		return "done", nil
@@ -205,7 +216,14 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	codeHead, baseHead := record.Head, record.State.Base
 	checkpointBytes := slices.Clone(record.Checkpoint)
 	if len(checkpointBytes) == 0 && issue == 0 && strings.HasPrefix(job.Event.ID, "reconcile:") {
-		return "attention", errors.New("scheduled run lost its trigger before its first checkpoint")
+		if record.State.ScheduledAt == "" {
+			return "attention", errors.New("scheduled run lost its trigger before its first checkpoint")
+		}
+		trigger := scheduledJob(job.Project, job.Flow, record.State.ScheduledAt)
+		if trigger.Run != run {
+			return "attention", errors.New("scheduled run trigger does not match its signed claim")
+		}
+		job.Event, job.Trust = trigger.Event, trigger.Trust
 	}
 	if len(checkpointBytes) == 0 && issue > 0 && strings.HasPrefix(job.Event.ID, "reconcile:") {
 		jobs, err := Route(w.options.Config, job.Project, currentThread)

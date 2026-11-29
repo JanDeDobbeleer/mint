@@ -26,11 +26,7 @@ func scheduledJobs(cfg *config.Config, after, until time.Time) ([]Job, error) {
 		}
 		for next, err := cron.Next(after); err == nil && !next.After(until); next, err = cron.Next(next) {
 			for project := range cfg.Projects {
-				key := project + ":" + name + ":" + next.Format(time.RFC3339)
-				jobs = append(jobs, Job{Key: key, Run: journal.RunKey(key), Project: project, Flow: name, Trust: "maintainer",
-					Event: core.Event{ID: "cron:" + key, Source: "cron", Kind: "tick", Verified: true,
-						Subject: "Scheduled flow " + name, Body: next.Format(time.RFC3339),
-						Sender: core.Identity{Scheme: "mint", ID: "clock"}, Thread: core.ThreadRef{Source: "cron", Key: key}}})
+				jobs = append(jobs, scheduledJob(project, name, next.Format(time.RFC3339)))
 				if len(jobs) > 10_000 {
 					return nil, errors.New("scheduled-job budget exhausted")
 				}
@@ -38,4 +34,12 @@ func scheduledJobs(cfg *config.Config, after, until time.Time) ([]Job, error) {
 		}
 	}
 	return jobs, nil
+}
+
+func scheduledJob(project, name, scheduledAt string) Job {
+	key := project + ":" + name + ":" + scheduledAt
+	return Job{Key: key, Run: journal.RunKey(key), Project: project, Flow: name, Trust: "maintainer",
+		Event: core.Event{ID: "cron:" + key, Source: "cron", Kind: "tick", Verified: true,
+			Subject: "Scheduled flow " + name, Body: scheduledAt,
+			Sender: core.Identity{Scheme: "mint", ID: "clock"}, Thread: core.ThreadRef{Source: "cron", Key: key}}}
 }

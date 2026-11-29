@@ -149,8 +149,23 @@ func (j *Journal) request(ctx context.Context, method, path string, body any) (*
 }
 
 func status(err error, response *githubapi.Response, code int) bool {
+	var fatal interface{ NonRetryable() }
+	if errors.As(err, &fatal) {
+		return false
+	}
 	var apiErr githubapi.APIError
 	return (response != nil && response.Status == code) || (errors.As(err, &apiErr) && apiErr.Status == code)
+}
+
+func remoteError(err error) error {
+	var fatal interface{ NonRetryable() }
+	if errors.As(err, &fatal) {
+		return errors.Join(ErrRemote, githubapi.CredentialCleanupError{})
+	}
+	if delay, retryable := core.RetryDelay(err); retryable {
+		return errors.Join(ErrRemote, core.ErrTransient{After: delay})
+	}
+	return ErrRemote
 }
 
 func decode(r *githubapi.Response, out any) error {
@@ -170,7 +185,7 @@ func (j *Journal) refHead(ctx context.Context, name string) (string, error) {
 		if status(err, r, http.StatusNotFound) {
 			return "", ErrNotFound
 		}
-		return "", ErrRemote
+		return "", remoteError(err)
 	}
 	var ref struct {
 		Object struct {
@@ -185,6 +200,26 @@ func (j *Journal) refHead(ctx context.Context, name string) (string, error) {
 
 // Claim creates the run ref atomically. A pre-existing or ambiguous ref is never adopted.
 func (j *Journal) Claim(ctx context.Context, run, baseSHA string, issue int64, flow, configDigest string) (Record, error) {
+	return j.claim(ctx, run, baseSHA, issue, flow, configDigest, "")
+}
+
+// ClaimScheduled records the trigger in the signed initial claim.
+func (j *Journal) ClaimScheduled(ctx context.Context, run, baseSHA, flow, configDigest, scheduledAt string) (Record, error) {
+	if !validScheduledAt(scheduledAt) {
+		return Record{}, ErrInvalid
+	}
+	return j.claim(ctx, run, baseSHA, 0, flow, configDigest, scheduledAt)
+}
+
+func validScheduledAt(value string) bool {
+	if value == "" || len(value) > len("2006-01-02T15:04:05-07:00") {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, value)
+	return err == nil && t.Format(time.RFC3339) == value
+}
+
+func (j *Journal) claim(ctx context.Context, run, baseSHA string, issue int64, flow, configDigest, scheduledAt string) (Record, error) {
 	if !validRun(run) || !shaRE.MatchString(baseSHA) || issue < 0 || len(flow) == 0 || len(flow) > 256 || !digestRE.MatchString(configDigest) {
 		return Record{}, ErrInvalid
 	}
@@ -201,7 +236,7 @@ func (j *Journal) Claim(ctx context.Context, run, baseSHA string, issue int64, f
 	if len(audits) != 0 {
 		return Record{}, ErrClaimed
 	}
-	s := state.State{Run: key, Base: baseSHA, Flow: flow, Issue: strconv.FormatInt(issue, 10), Config: configDigest, Owner: j.owner,
+	s := state.State{Run: key, Base: baseSHA, Flow: flow, Issue: strconv.FormatInt(issue, 10), ScheduledAt: scheduledAt, Config: configDigest, Owner: j.owner,
 		LeaseUntil: j.now().UTC().Add(LeaseDuration).Truncate(time.Second), Seq: 1, Head: baseSHA}
 	base, err := j.readCommit(ctx, baseSHA)
 	if err != nil {
@@ -233,7 +268,7 @@ func (j *Journal) Claim(ctx context.Context, run, baseSHA string, issue int64, f
 			if listErr == nil && len(refs) > 0 {
 				return Record{}, ErrClaimed
 			}
-			return Record{}, ErrRemote
+			return Record{}, remoteError(listErr)
 		}
 		return rec, auditErr
 	}
@@ -272,7 +307,7 @@ func (j *Journal) readCommit(ctx context.Context, sha string) (gitCommit, error)
 	}
 	r, err := j.request(ctx, http.MethodGet, j.path("/git/commits/"+sha), nil)
 	if err != nil {
-		return c, ErrRemote
+		return c, remoteError(err)
 	}
 	if decode(r, &c) != nil || c.SHA != sha || !shaRE.MatchString(c.Tree.SHA) {
 		return c, ErrInvalid
@@ -314,7 +349,7 @@ func (j *Journal) readTree(ctx context.Context, tree string) ([]treeEntry, error
 	}
 	r, err := j.request(ctx, http.MethodGet, j.path("/git/trees/"+tree), nil)
 	if err != nil {
-		return nil, ErrRemote
+		return nil, remoteError(err)
 	}
 	if decode(r, &result) != nil || result.Truncated || len(result.Tree) > 100000 {
 		return nil, ErrInvalid
@@ -349,7 +384,7 @@ func (j *Journal) readBlob(ctx context.Context, sha string) ([]byte, error) {
 	}
 	r, err := j.request(ctx, http.MethodGet, j.path("/git/blobs/"+sha), nil)
 	if err != nil {
-		return nil, ErrRemote
+		return nil, remoteError(err)
 	}
 	var blob struct {
 		SHA      string `json:"sha"`
@@ -515,7 +550,7 @@ func (j *Journal) listAudits(ctx context.Context, key string) (map[uint64]string
 		}
 		r, err := j.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
-			return nil, ErrRemote
+			return nil, remoteError(err)
 		}
 		var list []struct {
 			Ref    string `json:"ref"`
@@ -583,7 +618,7 @@ func (j *Journal) comments(ctx context.Context, issue int64, key string) (state.
 		}
 		r, err := j.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
-			return best, 0, false, ErrRemote
+			return best, 0, false, remoteError(err)
 		}
 		var list []struct {
 			App *struct {
@@ -651,7 +686,7 @@ func (j *Journal) List(ctx context.Context, configDigest string) ([]Record, erro
 		}
 		r, err := j.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
-			return nil, ErrRemote
+			return nil, remoteError(err)
 		}
 		var refs []struct {
 			Ref    string `json:"ref"`
@@ -735,7 +770,7 @@ func (j *Journal) checkOrphanAudits(ctx context.Context, keys map[string]bool) e
 		}
 		r, err := j.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
-			return ErrRemote
+			return remoteError(err)
 		}
 		var refs []struct {
 			Ref string `json:"ref"`
@@ -807,6 +842,7 @@ func (j *Journal) loadVerified(ctx context.Context, key string, issue int64, con
 		return Record{}, err
 	}
 	if s.Run != key || !shaRE.MatchString(s.Base) || s.Config != configDigest || s.Issue != strconv.FormatInt(issue, 10) ||
+		(s.ScheduledAt != "" && (issue != 0 || !validScheduledAt(s.ScheduledAt))) ||
 		!ownerRE.MatchString(s.Owner) || s.Seq != seq || !shaRE.MatchString(s.Head) || !shaRE.MatchString(payload.PreviousCode) ||
 		len(c.Parents) != 1 || payload.Parent != c.Parents[0].SHA ||
 		!strings.HasSuffix(c.Message, trailer(s)) || !digestRE.MatchString(s.Checkpoint) || s.LeaseUntil.IsZero() {
@@ -828,7 +864,7 @@ func (j *Journal) loadVerified(ctx context.Context, key string, issue int64, con
 		if err != nil || len(claim.Parents) != 1 || claim.Parents[0].SHA != s.Base ||
 			claim.Tree.SHA != base.Tree.SHA ||
 			signed.Run != s.Run || signed.Base != s.Base || signed.Head != s.Base || signed.Seq != 1 ||
-			signed.Owner != s.Owner || signed.Config != s.Config || signed.Issue != s.Issue || signed.Flow != s.Flow ||
+			signed.Owner != s.Owner || signed.Config != s.Config || signed.Issue != s.Issue || signed.Flow != s.Flow || signed.ScheduledAt != s.ScheduledAt ||
 			!signed.LeaseUntil.Equal(s.LeaseUntil) || !strings.HasSuffix(claim.Message, trailer(s)) {
 			return Record{}, ErrInvalid
 		}
@@ -841,7 +877,7 @@ func (j *Journal) loadVerified(ctx context.Context, key string, issue int64, con
 			return Record{}, err
 		}
 		if previous.Seq+1 != seq || previous.Run != key || previous.Base != s.Base ||
-			previous.Config != s.Config || previous.Issue != s.Issue || previous.Flow != s.Flow ||
+			previous.Config != s.Config || previous.Issue != s.Issue || previous.Flow != s.Flow || previous.ScheduledAt != s.ScheduledAt ||
 			previous.Head != payload.PreviousCode || len(previousCommit.Parents) != 1 ||
 			priorPayload.Parent != previousCommit.Parents[0].SHA ||
 			!strings.HasSuffix(previousCommit.Message, trailer(previous)) {
@@ -952,7 +988,7 @@ func (j *Journal) verifyMergeRefs(ctx context.Context, key string, audits map[ui
 		}
 		r, err := j.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
-			return ErrRemote
+			return remoteError(err)
 		}
 		var refs []struct {
 			Ref    string `json:"ref"`
@@ -1185,7 +1221,7 @@ func (j *Journal) cleanupMergeRef(ctx context.Context, name, expected string) er
 func (j *Journal) save(ctx context.Context, record Record, next state.State, checkpoint []byte, changes map[string]File, removed []string, takeover bool) (Record, error) {
 	if len(checkpoint) > MaxCheckpoint || !runRE.MatchString(record.State.Run) || !shaRE.MatchString(record.Head) || !shaRE.MatchString(record.JournalHead) ||
 		record.State.Head != record.Head || next.Run != record.State.Run || next.Config != record.State.Config ||
-		next.Issue != record.State.Issue || next.Flow != record.State.Flow || next.Base != record.State.Base ||
+		next.Issue != record.State.Issue || next.Flow != record.State.Flow || next.Base != record.State.Base || next.ScheduledAt != record.State.ScheduledAt ||
 		validateWorkspace(changes, removed) != nil {
 		return Record{}, ErrInvalid
 	}
@@ -1349,7 +1385,7 @@ func (j *Journal) loadKey(ctx context.Context, key string, issue int64, config s
 func (j *Journal) createObject(ctx context.Context, path string, input any) (string, bool, error) {
 	r, err := j.request(ctx, http.MethodPost, j.path(path), input)
 	if r == nil || r.Status != http.StatusCreated {
-		return "", false, ErrRemote
+		return "", false, remoteError(err)
 	}
 	var result struct {
 		SHA string `json:"sha"`

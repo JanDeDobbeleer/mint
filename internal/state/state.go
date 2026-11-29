@@ -64,6 +64,8 @@ type State struct {
 	Head string `json:"head,omitempty"`
 	// Issue links the trigger, for example "github.com/owner/repo#12".
 	Issue string `json:"issue,omitempty"`
+	// ScheduledAt is the original RFC3339 trigger for a scheduled run.
+	ScheduledAt string `json:"scheduled_at,omitempty"`
 	// AgentSession is the Copilot session id Mint chose before launch.
 	AgentSession string `json:"agent_session,omitempty"`
 	// KID identifies the signing key. Encode sets it; callers do not.

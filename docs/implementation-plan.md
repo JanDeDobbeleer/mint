@@ -542,6 +542,10 @@ These results do not certify other images, Linux or macOS.
 Release packaging of the helper, matching DLL, rootfs and third-party notices remains unfinished. The rootfs includes
 GPL-licensed Alpine packages, including BusyBox and apk-tools, so redistribution also needs their corresponding source
 and build materials. Durable retries, recovery and cleanup also need further verification before release.
+Scheduled claims now preserve their original trigger in signed state; older claims without it still require operator
+attention if interrupted before their first checkpoint. Normal exits remove workspaces and controller directories, but
+abrupt termination can leave them behind. Do not automatically delete them until ownership, process-tree liveness and
+exclusive cleanup can be verified without relying on directory names or reusable PIDs.
 
 ## Starting prompt for the implementation session
 
