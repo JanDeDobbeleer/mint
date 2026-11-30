@@ -2,7 +2,6 @@
 package flow
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -101,12 +100,9 @@ type Options struct {
 	Executor         rt.Executor
 	HostExecutor     rt.Executor // runs `runs_on: windows` checks on the host; nil when none is configured
 	Actions          Actions
-	Checkpoint       func(*Result) error
-	Resume           *Checkpoint
 	Run              string
 	Project          string
 	Flow             string
-	Start            string
 	Workspace        string
 	StateDirectory   string
 	Prompt           string
@@ -124,26 +120,22 @@ type Step struct {
 }
 
 type Result struct {
-	AgentSession string         `json:"agentSession,omitempty"`
-	Task         *a2a.Task      `json:"task"`
-	Attempts     map[string]int `json:"attempts"`
-	Retries      map[string]int `json:"retries"`
-	Run          string         `json:"run"`
-	Workspace    string         `json:"workspace"`
-	Stage        string         `json:"stage"`
-	Project      string         `json:"project"`
-	Flow         string         `json:"flow"`
-	Prompt       string         `json:"prompt"`
-	Steps        []Step         `json:"steps"`
-	DeniedPaths  []string       `json:"deniedPaths"`
-	Sequence     uint64         `json:"sequence"`
+	Task      *a2a.Task      `json:"task"`
+	Attempts  map[string]int `json:"attempts"`
+	Retries   map[string]int `json:"retries"`
+	Run       string         `json:"run"`
+	Workspace string         `json:"workspace"`
+	Stage     string         `json:"stage"`
+	Project   string         `json:"project"`
+	Flow      string         `json:"flow"`
+	Steps     []Step         `json:"steps"`
+	Sequence  uint64         `json:"sequence"`
 }
 
 type Engine struct {
 	baseline  map[string]File
 	validator *handoff.Validator
 	result    *Result
-	resume    *Checkpoint
 	start     string
 	checked   string
 	options   Options
@@ -164,12 +156,6 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 	}
 	if secretfilter.Redact(options.Prompt, options.Secrets) != options.Prompt {
 		return nil, errors.New("operator task contains a protected credential")
-	}
-	if options.Resume != nil {
-		if options.Resume.Result == nil {
-			return nil, errors.New("resume checkpoint is missing its run result")
-		}
-		options.DeniedPaths = append(slices.Clone(options.DeniedPaths), options.Resume.Result.DeniedPaths...)
 	}
 	project, ok := options.Config.Projects[options.Project]
 	if !ok {
@@ -203,7 +189,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 	if err := os.MkdirAll(options.StateDirectory, 0o700); err != nil {
 		return nil, errors.New("cannot initialize controller storage")
 	}
-	start, err := entry(graph, options.Start)
+	start, err := entry(graph)
 	if err != nil {
 		return nil, err
 	}
@@ -277,9 +263,6 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 				return nil, err
 			}
 		case stage.Action != "":
-			if options.Resume != nil {
-				return nil, errors.New("local resume does not replay trusted publishing actions")
-			}
 			if options.Actions == nil {
 				return nil, errors.New("flow has an action without a configured trusted handler")
 			}
@@ -290,144 +273,10 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			return nil, errors.New("flow stage has no supported operation")
 		}
 	}
-	if options.Resume != nil {
-		checkpoint := options.Resume
-		if checkpoint.Result.Task == nil || checkpoint.Result.Stage == "done" ||
-			checkpoint.Result.Sequence > maxStages || checkpoint.Result.Run == "" ||
-			checkpoint.Result.Workspace != workspace || checkpoint.Result.Project != options.Project ||
-			checkpoint.Result.Flow != options.Flow || string(checkpoint.Result.Task.ID) != checkpoint.Result.Run ||
-			checkpoint.Result.Task.Status.State.Terminal() {
-			return nil, errors.New("resume checkpoint has an invalid or completed run binding")
-		}
-		if options.Run != "" && checkpoint.Result.Run != options.Run {
-			return nil, errors.New("resume checkpoint belongs to a different claimed run")
-		}
-		if options.Prompt != "" && options.Prompt != checkpoint.Result.Prompt {
-			return nil, errors.New("resume cannot change the signed operator task")
-		}
-		engine.options.Prompt = checkpoint.Result.Prompt
-		if _, ok := graph.Stages[checkpoint.Result.Stage]; !ok {
-			return nil, errors.New("resume checkpoint refers to an unknown stage")
-		}
-		digest, err := WorkspaceDigest(workspace)
-		if err != nil || digest != checkpoint.WorkspaceDigest {
-			return nil, errors.New("resume workspace has changed since the signed checkpoint")
-		}
-		if checkpoint.CheckedDigest != "" && checkpoint.CheckedDigest != digest {
-			return nil, errors.New("resume check evidence does not match the workspace")
-		}
-		engine.checked = checkpoint.CheckedDigest
-		result := checkpoint.Result
-		if len(result.Task.History) != len(result.Steps) || result.Attempts == nil || result.Retries == nil {
-			return nil, errors.New("resume checkpoint is missing consistent history or budget counters")
-		}
-		total := 0
-		for name, count := range result.Attempts {
-			if _, exists := graph.Stages[name]; !exists || count < 0 || count > maxStages {
-				return nil, errors.New("resume checkpoint has invalid attempt counters")
-			}
-			total += count
-		}
-		if total > maxStages {
-			return nil, errors.New("resume checkpoint exhausted its stage budget")
-		}
-		for name, count := range result.Retries {
-			stage, exists := graph.Stages[name]
-			if !exists || count < 0 || stage.OnFail == nil || count > stage.OnFail.Max {
-				return nil, errors.New("resume checkpoint has invalid retry counters")
-			}
-		}
-		var lastSequence uint64
-		artifactCount := 0
-		for index, step := range checkpoint.Result.Steps {
-			budgetStage := step.Stage
-			if _, exists := graph.Stages[budgetStage]; !exists && strings.HasSuffix(budgetStage, "-context") {
-				budgetStage = strings.TrimSuffix(budgetStage, "-context")
-			}
-			if step.Binding.Run != checkpoint.Result.Run || step.Binding.TaskID != checkpoint.Result.Run ||
-				step.Binding.ContextID != checkpoint.Result.Task.ContextID ||
-				step.Binding.Sequence <= lastSequence || step.Binding.Sequence > result.Sequence ||
-				step.Stage != step.Binding.Stage || step.Attempt != step.Binding.Attempt ||
-				step.Attempt <= 0 || step.Attempt > result.Attempts[budgetStage] {
-				return nil, errors.New("resume handoff has an inconsistent run binding")
-			}
-			lastSequence = step.Binding.Sequence
-			history, _ := json.Marshal(result.Task.History[index])
-			message, _ := json.Marshal(step.Message)
-			if !bytes.Equal(history, message) {
-				return nil, errors.New("resume task history differs from its accepted handoffs")
-			}
-			for _, artifact := range step.Artifacts {
-				engine.artifacts += len(artifact.Data)
-				artifactCount++
-			}
-			if engine.artifacts > maxRunArtifacts {
-				return nil, errors.New("resume artifact budget exceeded")
-			}
-			if _, err := engine.validator.Accept(step.Message, step.Binding, step.Artifacts); err != nil {
-				return nil, errors.New("resume checkpoint contains an invalid handoff")
-			}
-		}
-		if artifactCount != len(result.Task.Artifacts) {
-			return nil, errors.New("resume task artifacts differ from its accepted handoffs")
-		}
-		snapshot, err := engine.validator.Snapshot()
-		if err != nil || string(snapshot) != string(checkpoint.Replay) {
-			return nil, errors.New("resume replay state does not match the accepted handoffs")
-		}
-		if err := engine.validator.Restore(checkpoint.Replay); err != nil {
-			return nil, err
-		}
-		engine.resume = checkpoint
-	}
 	return engine, nil
 }
 
-func (e *Engine) Probe(ctx context.Context, probe func(context.Context, AgentRequest) error) error {
-	names, err := AgentNames(e.options.Config, e.options.Flow)
-	if err != nil {
-		return err
-	}
-	for index, name := range names {
-		profile := e.options.Config.Agents[name]
-		binding := handoff.Binding{
-			Run: "preflight", Stage: name, Sender: name, Recipient: "mint", Attempt: 1, Sequence: uint64(index + 1),
-			TaskID: "preflight", ContextID: "preflight",
-		}
-		b, err := e.newBroker(profile.ToolPolicy(), profile.Sandbox, binding)
-		if err != nil {
-			return err
-		}
-		state, err := os.MkdirTemp(e.options.StateDirectory, "controller-")
-		if err != nil {
-			_ = b.Close()
-			return errors.New("cannot allocate capability probe storage")
-		}
-		expected := handoff.KindImplementation
-		if profile.Network == core.NetworkEnabled {
-			expected = handoff.KindAnalysis
-		} else if profile.Workspace == string(core.WorkspaceReadOnly) {
-			expected = handoff.KindReview
-		}
-		err = probe(ctx, AgentRequest{Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name, StateDirectory: state})
-		err = errors.Join(err, b.Close())
-		if !errors.Is(err, core.ErrUnverifiedShutdown) {
-			err = errors.Join(err, os.RemoveAll(state))
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func entry(graph config.Flow, start string) (string, error) {
-	if start != "" {
-		if _, ok := graph.Stages[start]; ok {
-			return start, nil
-		}
-		return "", errors.New("unknown starting stage")
-	}
+func entry(graph config.Flow) (string, error) {
 	incoming := make(map[string]bool)
 	for _, stage := range graph.Stages {
 		if stage.Next != "" {
@@ -441,7 +290,7 @@ func entry(graph config.Flow, start string) (string, error) {
 		}
 	}
 	if len(candidates) != 1 {
-		return "", errors.New("flow needs exactly one entry stage or an explicit starting stage")
+		return "", errors.New("flow needs exactly one entry stage")
 	}
 	return candidates[0], nil
 }
@@ -503,8 +352,6 @@ func (e *Engine) actionRequest(stage config.Stage) ActionRequest {
 	run := e.options.Run
 	if e.result != nil {
 		run = e.result.Run
-	} else if e.options.Resume != nil {
-		run = e.options.Resume.Result.Run
 	}
 	return ActionRequest{
 		Config: e.options.Config, Project: e.project, Stage: stage, Baseline: e.baseline,
@@ -528,21 +375,11 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	e.result = &Result{
 		Run: run, Workspace: e.options.Workspace, Stage: e.start,
 		Project: e.options.Project, Flow: e.options.Flow,
-		Prompt:      e.options.Prompt,
-		DeniedPaths: slices.Clone(e.options.DeniedPaths),
-		Attempts:    make(map[string]int), Retries: make(map[string]int),
+		Attempts: make(map[string]int), Retries: make(map[string]int),
 		Task: &a2a.Task{ID: a2a.TaskID(run), ContextID: "mint-" + run, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}},
-	}
-	if e.resume != nil {
-		e.result = e.resume.Result
-		e.start = e.result.Stage
-		e.result.Task.Status.State = a2a.TaskStateWorking
 	}
 	attempts := e.result.Attempts
 	retries := e.result.Retries
-	if attempts == nil || retries == nil {
-		return e.finish(a2a.TaskStateFailed, errors.New("resume checkpoint is missing budget counters"))
-	}
 	stageName := e.start
 	used := 0
 	for _, count := range attempts {
@@ -588,9 +425,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 				retries[stageName]++
 				stageName = stage.OnFail.Retry
 				e.result.Stage = stageName
-				if err := e.persist(); err != nil {
-					return e.finish(a2a.TaskStateFailed, err)
-				}
 				continue
 			}
 			return e.finish(a2a.TaskStateFailed, err)
@@ -598,9 +432,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		stageName = stage.Next
 		if stageName != "" {
 			e.result.Stage = stageName
-			if err := e.persist(); err != nil {
-				return e.finish(a2a.TaskStateFailed, err)
-			}
 		}
 	}
 	if stageName != "" {
@@ -610,25 +441,11 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	return e.finish(a2a.TaskStateCompleted, nil)
 }
 
-func (e *Engine) persist() error {
-	if e.options.Checkpoint != nil {
-		if err := e.options.Checkpoint(e.result); err != nil {
-			return errors.New("cannot persist the next stage checkpoint")
-		}
-	}
-	return nil
-}
-
 func (e *Engine) finish(status a2a.TaskState, runErr error) (*Result, error) {
 	now := time.Now().UTC()
 	e.result.Task.Status = a2a.TaskStatus{State: status, Timestamp: &now}
 	if len(e.result.Task.History) != 0 {
 		e.result.Task.Status.Message = e.result.Task.History[len(e.result.Task.History)-1]
-	}
-	if e.options.Checkpoint != nil {
-		if err := e.options.Checkpoint(e.result); err != nil {
-			return e.result, errors.New("cannot persist the final run checkpoint")
-		}
 	}
 	return e.result, runErr
 }
@@ -726,11 +543,6 @@ func (e *Engine) accept(b *broker.Broker, binding handoff.Binding, message *a2a.
 	e.result.Steps = append(e.result.Steps, Step{
 		Stage: binding.Stage, Attempt: binding.Attempt, Binding: binding, Message: message, Artifacts: selected,
 	})
-	if e.options.Checkpoint != nil {
-		if err := e.options.Checkpoint(e.result); err != nil {
-			return handoff.Payload{}, errors.New("cannot persist the accepted stage checkpoint")
-		}
-	}
 	return payload, nil
 }
 
@@ -835,7 +647,6 @@ func (e *Engine) turn(ctx context.Context, stage, name, recipient string, attemp
 		turnCtx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	defer cancel()
-	e.result.AgentSession = fmt.Sprintf("mint-%s-%d", binding.Run, binding.Sequence)
 	message, err := e.options.Runner.Run(turnCtx, AgentRequest{
 		Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name,
 		Prompt: prompt, StateDirectory: stateDir,

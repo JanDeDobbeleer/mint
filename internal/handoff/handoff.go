@@ -21,12 +21,10 @@ const (
 	SchemaVersion = "mint.handoff.v1"
 	MaxPayload    = 32 << 10
 	MaxArtifact   = 16 << 20
-	// MaxReplaySnapshot is the byte limit for a serialized replay checkpoint.
-	MaxReplaySnapshot = 1 << 20
-	// MaxReplayIDs and MaxReplayRuns bound replay state restored from a checkpoint.
+	// MaxReplayIDs and MaxReplayRuns bound the replay state one validator keeps.
 	MaxReplayIDs  = 1024
 	MaxReplayRuns = 128
-	// MaxReplayIDLength and MaxReplayRunLength keep a valid snapshot within its byte budget.
+	// MaxReplayIDLength and MaxReplayRunLength bound the identifiers a validator remembers.
 	MaxReplayIDLength  = 128
 	MaxReplayRunLength = 128
 	metadataKey        = "mint.handoff.v1"
@@ -86,16 +84,13 @@ type Artifact struct {
 }
 
 var (
-	ErrMalformed        = errors.New("handoff: malformed payload or A2A message")
-	ErrTooLarge         = errors.New("handoff: payload or artifact exceeds size limit")
-	ErrVersion          = errors.New("handoff: unsupported schema version")
-	ErrBinding          = errors.New("handoff: invalid or mismatched binding")
-	ErrArtifact         = errors.New("handoff: invalid or unapproved artifact reference")
-	ErrReplay           = errors.New("handoff: duplicate or out-of-order message")
-	ErrSnapshot         = errors.New("handoff: invalid replay snapshot")
-	ErrSnapshotVersion  = errors.New("handoff: unsupported replay snapshot version")
-	ErrSnapshotTooLarge = errors.New("handoff: replay snapshot exceeds size limit")
-	ErrReplayCapacity   = errors.New("handoff: replay state capacity exceeded")
+	ErrMalformed      = errors.New("handoff: malformed payload or A2A message")
+	ErrTooLarge       = errors.New("handoff: payload or artifact exceeds size limit")
+	ErrVersion        = errors.New("handoff: unsupported schema version")
+	ErrBinding        = errors.New("handoff: invalid or mismatched binding")
+	ErrArtifact       = errors.New("handoff: invalid or unapproved artifact reference")
+	ErrReplay         = errors.New("handoff: duplicate or out-of-order message")
+	ErrReplayCapacity = errors.New("handoff: replay state capacity exceeded")
 
 	digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	payloadSchema = loadPayloadSchema()
@@ -192,117 +187,8 @@ type Validator struct {
 	mu       sync.Mutex
 }
 
-const replaySnapshotVersion = "mint.handoff.replay.v1"
-
-type replaySnapshot struct {
-	SeenMessageIDs *[]string          `json:"seenMessageIDs"`
-	Sequences      *map[string]uint64 `json:"sequences"`
-	Version        string             `json:"version"`
-}
-
 func NewValidator() *Validator {
 	return &Validator{seen: make(map[string]struct{}), sequence: make(map[string]uint64)}
-}
-
-// Snapshot serializes the validator's replay protection for caller-authorized durable storage.
-func (v *Validator) Snapshot() ([]byte, error) {
-	if v == nil {
-		return nil, ErrSnapshot
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if len(v.seen) > MaxReplayIDs || len(v.sequence) > MaxReplayRuns {
-		return nil, ErrSnapshot
-	}
-
-	ids := make([]string, 0, len(v.seen))
-	for id := range v.seen {
-		if !validReplayID(id) {
-			return nil, ErrSnapshot
-		}
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	sequences := make(map[string]uint64, len(v.sequence))
-	for run, sequence := range v.sequence {
-		if !validReplayRun(run) || sequence == 0 {
-			return nil, ErrSnapshot
-		}
-		sequences[run] = sequence
-	}
-	data, err := json.Marshal(replaySnapshot{
-		Version:        replaySnapshotVersion,
-		SeenMessageIDs: &ids,
-		Sequences:      &sequences,
-	})
-	if err != nil {
-		return nil, ErrSnapshot
-	}
-	if len(data) > MaxReplaySnapshot {
-		return nil, ErrSnapshotTooLarge
-	}
-	return data, nil
-}
-
-// Restore replaces replay protection after the caller has authenticated and authorized the snapshot.
-// It validates the complete bounded document before replacing any existing state.
-func (v *Validator) Restore(data []byte) error {
-	if v == nil {
-		return ErrSnapshot
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	if len(data) > MaxReplaySnapshot {
-		return ErrSnapshotTooLarge
-	}
-	if err := rejectDuplicateKeysAndTrailingJSON(data); err != nil {
-		return ErrSnapshot
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil || len(fields) != 3 {
-		return ErrSnapshot
-	}
-	for _, key := range []string{"version", "seenMessageIDs", "sequences"} {
-		if _, ok := fields[key]; !ok {
-			return ErrSnapshot
-		}
-	}
-	var snapshot replaySnapshot
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&snapshot); err != nil {
-		return ErrSnapshot
-	}
-	if snapshot.Version != replaySnapshotVersion {
-		return ErrSnapshotVersion
-	}
-	if snapshot.SeenMessageIDs == nil || snapshot.Sequences == nil ||
-		len(*snapshot.SeenMessageIDs) > MaxReplayIDs || len(*snapshot.Sequences) > MaxReplayRuns {
-		return ErrSnapshot
-	}
-
-	seen := make(map[string]struct{}, len(*snapshot.SeenMessageIDs))
-	for _, id := range *snapshot.SeenMessageIDs {
-		if !validReplayID(id) {
-			return ErrSnapshot
-		}
-		if _, exists := seen[id]; exists {
-			return ErrSnapshot
-		}
-		seen[id] = struct{}{}
-	}
-	sequences := make(map[string]uint64, len(*snapshot.Sequences))
-	for run, sequence := range *snapshot.Sequences {
-		if !validReplayRun(run) || sequence == 0 {
-			return ErrSnapshot
-		}
-		sequences[run] = sequence
-	}
-
-	v.seen = seen
-	v.sequence = sequences
-	return nil
 }
 
 // Accept validates an A2A message against trusted expected binding and approved artifacts.

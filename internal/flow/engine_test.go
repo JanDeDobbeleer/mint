@@ -111,12 +111,6 @@ func TestFlowRoutesRolesHandoffsAndAllChecksOffline(t *testing.T) {
 	options := flowOptions(t)
 	calls := []string{}
 	options.Runner = normalRunner(t, &calls)
-	checkpoints := 0
-	options.Checkpoint = func(result *Result) error {
-		checkpoints++
-		require.NotEmpty(t, result.Run)
-		return nil
-	}
 
 	engine, err := New(t.Context(), options)
 	require.NoError(t, err)
@@ -126,7 +120,6 @@ func TestFlowRoutesRolesHandoffsAndAllChecksOffline(t *testing.T) {
 	require.Equal(t, []string{"analyst", "coder"}, calls)
 	require.Len(t, result.Steps, 3)
 	require.Len(t, result.Task.History, 3)
-	require.GreaterOrEqual(t, checkpoints, len(result.Steps)+1)
 	executor := options.Executor.(*checkExecutor)
 	require.Len(t, executor.requests, 2)
 	for _, request := range executor.requests {
@@ -179,25 +172,6 @@ func TestPublicationRequiresActualOfflineCheckEvidence(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestProbeUsesSelectedProfilesAndResolvedSandboxRoots(t *testing.T) {
-	options := flowOptions(t)
-	calls := []string{}
-	options.Runner = normalRunner(t, &calls)
-	options.Config.Sandboxes["build"] = config.Sandbox{Filesystem: config.Filesystem{ReadWrite: []string{"${workspace}"}}}
-	options.Config.Agents["unrelated"] = config.Agent{Adapter: "not-supported"}
-	engine, err := New(t.Context(), options)
-	require.NoError(t, err)
-	probed := []string{}
-	require.NoError(t, engine.Probe(t.Context(), func(_ context.Context, request AgentRequest) error {
-		probed = append(probed, request.Name)
-		require.Equal(t, options.Workspace, request.Broker.Workspace())
-		require.Equal(t, request.Profile.ToolPolicy(), request.Broker.Policy())
-		return nil
-	}))
-	require.Equal(t, []string{"analyst", "coder"}, probed)
-	require.Empty(t, calls, "capability probes never ask a model to run")
 }
 
 func TestNativeWSLCFlowChecksUseActualOfflineExecutor(t *testing.T) {
@@ -270,7 +244,8 @@ func TestOfflineContextRequestRoutesBackToOnlineReader(t *testing.T) {
 
 func TestMissingDependencyPausesRatherThanEnablingNetwork(t *testing.T) {
 	options := flowOptions(t)
-	options.Start = "implement"
+	options.Config.Flows[options.Flow] = config.Flow{On: options.Config.Flows[options.Flow].On,
+		Stages: map[string]config.Stage{"implement": {Agent: "coder"}}}
 	options.Runner = runnerFunc(func(_ context.Context, request AgentRequest) (*a2a.Message, error) {
 		return finishPayload(t, request, handoff.Payload{
 			SchemaVersion: handoff.SchemaVersion, Kind: handoff.KindContextRequest, Summary: "Need a staged dependency.",

@@ -1,11 +1,15 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -130,4 +134,27 @@ func PrepareWorkspace(source string, denied []string) (string, error) {
 	}
 	ok = true
 	return workspace, nil
+}
+
+func WorkspaceDigest(workspace string) (string, error) {
+	files, err := Snapshot(workspace)
+	if err != nil {
+		return "", err
+	}
+	return SnapshotDigest(files), nil
+}
+
+func SnapshotDigest(files map[string]File) string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	hash := sha256.New()
+	for _, name := range names {
+		file := files[name]
+		digest := sha256.Sum256(file.Data)
+		_, _ = fmt.Fprintf(hash, "%s\x00%d\x00%x\n", name, file.Mode, digest)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
