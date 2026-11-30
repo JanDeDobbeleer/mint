@@ -73,6 +73,10 @@ struct Request {
     /// device paths. Required for that backend and ignored by every other one.
     #[serde(default)]
     accept_host_isolation: bool,
+    /// Grants internet egress (never private-network or host-loopback traffic). Only the host
+    /// `processcontainer` supports it, and only together with `accept_host_isolation`.
+    #[serde(default)]
+    online: bool,
 }
 
 #[derive(Serialize)]
@@ -114,6 +118,31 @@ fn offline_network() -> NetworkPolicy {
         }),
         runtime_config: None,
     }
+}
+
+/// Internet egress only: PSEC grants `internetClient` and no private-network capability, and host loopback stays
+/// denied.
+fn online_network() -> NetworkPolicy {
+    NetworkPolicy {
+        egress: Some(NetworkEgressPolicy {
+            default: Some(NetworkAction::Allow),
+            ..Default::default()
+        }),
+        ingress: Some(NetworkIngressPolicy {
+            default: Some(NetworkAction::Deny),
+            host_loopback: Some(NetworkAction::Deny),
+        }),
+        runtime_config: None,
+    }
+}
+
+fn require_online_support(req: &Request) -> Result<(), String> {
+    if req.online && !(req.backend == "processcontainer" && req.accept_host_isolation) {
+        return Err(
+            "online execution is only supported by the host processcontainer with accept_host_isolation".into(),
+        );
+    }
+    Ok(())
 }
 
 fn windows_quote(s: &str) -> String {
@@ -211,7 +240,12 @@ fn compile(req: &Request) -> Result<ContainerRequest, String> {
     }
     let mut result = ContainerRequest::new(command);
     result.containment = containment;
-    result.network = Some(offline_network());
+    require_online_support(req)?;
+    result.network = Some(if req.online {
+        online_network()
+    } else {
+        offline_network()
+    });
     result.filesystem = Some(FilesystemPolicy {
         readonly_paths: req.readonly.clone(),
         readwrite_paths: req.readwrite.clone(),
@@ -756,6 +790,43 @@ mod tests {
         )) {
             assert!(require_offline_isolation("wslc", true).is_err());
         }
+    }
+
+    #[test]
+    fn online_execution_needs_the_host_container_and_its_opt_in() {
+        let request = |backend: &str, accept: bool| -> Request {
+            serde_json::from_value(serde_json::json!({
+                "version": VERSION,
+                "operation": "exec",
+                "backend": backend,
+                "path": "/bin/true",
+                "online": true,
+                "accept_host_isolation": accept
+            }))
+            .unwrap()
+        };
+        assert!(require_online_support(&request("processcontainer", true)).is_ok());
+        assert!(require_online_support(&request("processcontainer", false)).is_err());
+        for backend in ["wslc", "bubblewrap", "seatbelt"] {
+            assert!(require_online_support(&request(backend, true)).is_err());
+        }
+        let offline: Request = serde_json::from_value(serde_json::json!({
+            "version": VERSION, "operation": "exec", "backend": "wslc", "path": "/bin/true"
+        }))
+        .unwrap();
+        assert!(
+            require_online_support(&offline).is_ok(),
+            "offline requests are unaffected"
+        );
+    }
+
+    #[test]
+    fn online_network_allows_internet_only() {
+        let net = online_network();
+        assert_eq!(net.egress.unwrap().default, Some(NetworkAction::Allow));
+        let ingress = net.ingress.unwrap();
+        assert_eq!(ingress.default, Some(NetworkAction::Deny));
+        assert_eq!(ingress.host_loopback, Some(NetworkAction::Deny));
     }
 
     #[test]
