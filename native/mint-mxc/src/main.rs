@@ -69,6 +69,10 @@ struct Request {
     cpus: u32,
     #[serde(default)]
     memory_mb: u64,
+    /// The caller accepts that `processcontainer` shares the host kernel and does not attest denial of
+    /// device paths. Required for that backend and ignored by every other one.
+    #[serde(default)]
+    accept_host_isolation: bool,
 }
 
 #[derive(Serialize)]
@@ -445,8 +449,9 @@ fn check(req: &Request, policy: &ContainerRequest) -> Result<(), String> {
     Ok(())
 }
 
-fn require_offline_isolation(backend: &str) -> Result<(), String> {
+fn require_offline_isolation(backend: &str, accept_host_isolation: bool) -> Result<(), String> {
     let reason = match backend {
+        "processcontainer" if accept_host_isolation => return Ok(()),
         "processcontainer" => "PSEC does not attest denial of synthesized UNC and device paths",
         "wslc"
             if cfg!(all(
@@ -499,7 +504,7 @@ fn execute(req: Request) -> Response {
         if req.version != VERSION {
             return Err("protocol version mismatch".into());
         }
-        require_offline_isolation(&req.backend)?;
+        require_offline_isolation(&req.backend, req.accept_host_isolation)?;
         let policy = compile(&req)?;
         check(&req, &policy)?;
         if req.operation == "probe" {
@@ -749,7 +754,16 @@ mod tests {
             target_arch = "aarch64",
             feature = "wslc"
         )) {
-            assert!(require_offline_isolation("wslc").is_err());
+            assert!(require_offline_isolation("wslc", true).is_err());
+        }
+    }
+
+    #[test]
+    fn host_isolation_opt_in_only_unblocks_processcontainer() {
+        assert!(require_offline_isolation("processcontainer", true).is_ok());
+        assert!(require_offline_isolation("processcontainer", false).is_err());
+        for backend in ["bubblewrap", "seatbelt", "unknown"] {
+            assert!(require_offline_isolation(backend, true).is_err());
         }
     }
 
