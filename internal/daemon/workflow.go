@@ -46,6 +46,7 @@ type WorkflowOptions struct {
 	Config         *config.Config
 	Runner         flow.AgentRunner
 	Executor       rt.Executor
+	HostExecutor   rt.Executor // runs `runs_on: windows` checks; nil when none is configured
 	Bindings       map[string]ProjectBinding
 	Prepare        func(context.Context, string, map[string]source.File, string) error
 	Signing        core.Secret
@@ -400,11 +401,15 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	var engine *flow.Engine
 	failedPersistence := false
 	var persistenceErr error
+	var hostExecutor rt.Executor
+	if w.options.HostExecutor != nil {
+		hostExecutor = trackedExecutor{Executor: w.options.HostExecutor, uncertain: &uncertainShutdown, cancel: cancel}
+	}
 	engine, err = flow.New(ctx, flow.Options{
 		Config: w.options.Config, Project: job.Project, Flow: job.Flow, Run: run, Durable: true,
 		Workspace: workspace, StateDirectory: controller, Runner: trackedAgentRunner{runner: w.options.Runner, uncertain: &uncertainShutdown, cancel: cancel},
-		Executor: trackedExecutor{Executor: w.options.Executor, uncertain: &uncertainShutdown, cancel: cancel},
-		Resume:   checkpoint, Actions: actions, Waiter: actions, Prompt: prompt, Feedback: feedback,
+		Executor: trackedExecutor{Executor: w.options.Executor, uncertain: &uncertainShutdown, cancel: cancel}, HostExecutor: hostExecutor,
+		Resume: checkpoint, Actions: actions, Waiter: actions, Prompt: prompt, Feedback: feedback,
 		DeniedPaths: denied, Secrets: w.options.Secrets, FetchCredentials: binding.FetchCredentials,
 		Checkpoint: func(result *flow.Result) (checkpointErr error) {
 			recordMu.Lock()

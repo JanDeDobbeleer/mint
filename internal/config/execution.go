@@ -73,6 +73,10 @@ func (c *Config) validateExecution(p *problems) {
 			p.add("execution.environment", "environment entries cannot contain control characters")
 		}
 	}
+	if c.Execution.Host != nil && !c.Execution.Host.AcceptHostIsolation {
+		p.add("execution.host.accept_host_isolation",
+			"must be true: host checks share the host kernel and do not attest denial of device paths")
+	}
 	for _, hook := range []*Hook{c.Hooks.BeforeStage, c.Hooks.AfterStage, c.Hooks.OnFail, c.Hooks.OnDone, c.Hooks.BeforeRemove} {
 		if hook != nil {
 			p.add("hooks", "split-plane execution does not enable host hooks")

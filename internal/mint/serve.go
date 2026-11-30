@@ -215,6 +215,10 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	if err != nil {
 		return err
 	}
+	hostExecutor, err := newHostExecutor(cfg, cfg.Execution.Helper)
+	if err != nil {
+		return err
+	}
 	stateRoot := cfg.StateDirectory
 	if stateRoot == "" {
 		stateRoot = filepath.Join(directory, "runs")
@@ -242,7 +246,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		denied = append(denied, home)
 	}
 	worker, err := daemon.NewWorkflows(daemon.WorkflowOptions{
-		Config: cfg, Runner: runner, Executor: executor, Bindings: bindings,
+		Config: cfg, Runner: runner, Executor: executor, HostExecutor: hostExecutor, Bindings: bindings,
 		Signing: signing, ConfigDigest: configDigest, StateDirectory: stateRoot,
 		Owner: owner, Secrets: secrets, DeniedPaths: denied,
 		Prepare: func(_ context.Context, _ string, files map[string]source.File, workspace string) error {

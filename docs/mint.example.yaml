@@ -18,6 +18,12 @@ execution:
   environment:
     GOROOT: /usr/local/go
     PATH: /usr/local/go/bin:/usr/bin:/bin
+  # Optional: run `runs_on: windows` checks on this host in an MXC processcontainer. It shares the host kernel and
+  # does not attest denial of device paths, so it must be accepted explicitly, and every sender of a project that
+  # uses it must be a maintainer. The workspace is read-only for these checks; tools such as `go` are found on the
+  # daemon's PATH and their install directory is granted read-only automatically.
+  # host:
+  #   accept_host_isolation: true
   # helper: C:\Program Files\Mint\mint-mxc.exe
   # Certified Windows ARM64 profile; other images/hosts require their own attestation.
   # The helper maps host workspace/cache paths into /mnt/<drive>/... in the guest.
@@ -66,6 +72,7 @@ projects:
     checks:
       - { name: test, command: [go, test, '-mod=vendor', ./...] }
       - { name: vet, command: [go, vet, ./...] }
+      # - { name: win-test, runs_on: windows, command: [go, test, ./...] }
 
 output:
   protected_paths: [.github/workflows, .mint]

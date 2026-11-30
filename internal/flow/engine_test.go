@@ -360,3 +360,106 @@ func TestConfigRejectsNonFiniteLimitsAndFallbackFilesystemEscalation(t *testing.
 		require.Error(t, err)
 	}
 }
+
+func withWindowsCheck(t *testing.T, options Options, host *checkExecutor) Options {
+	t.Helper()
+	project := options.Config.Projects[options.Project]
+	project.Checks = append(project.Checks, config.Check{Name: "win-test", RunsOn: "windows", Command: []string{"go", "test", "./..."}})
+	options.Config.Projects[options.Project] = project
+	if host != nil {
+		options.HostExecutor = host
+	}
+	return options
+}
+
+func TestWindowsCheckRunsOnTheHostExecutorOverAReadOnlyWorkspace(t *testing.T) {
+	host := &checkExecutor{}
+	options := withWindowsCheck(t, flowOptions(t), host)
+	calls := []string{}
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	result, err := engine.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, a2a.TaskStateCompleted, result.Task.Status.State)
+
+	linux := options.Executor.(*checkExecutor)
+	require.Len(t, linux.requests, 2, "the two Linux checks stay on the configured backend")
+	require.Len(t, host.requests, 1, "the Windows check runs once on the host executor")
+	request := host.requests[0]
+	require.Equal(t, []string{"test", "./..."}, request.Command.Args)
+	require.Equal(t, "go", request.Command.Path, "a bare name is left for the executor to resolve on the trusted PATH")
+	require.Equal(t, core.NetworkDisabled, request.Policy.Network)
+	require.Equal(t, filepath.Clean(options.Workspace), filepath.Clean(request.Command.Dir))
+	require.Contains(t, request.Policy.Filesystem.ReadOnly, options.Workspace)
+	require.NotContains(t, request.Policy.Filesystem.ReadWrite, options.Workspace, "the workspace must not be writable")
+	require.Len(t, request.Policy.Filesystem.ReadWrite, 1)
+	scratch := request.Policy.Filesystem.ReadWrite[0]
+	require.Equal(t, scratch, request.Command.Env["TEMP"])
+	require.Equal(t, filepath.Join(scratch, "gotmp"), request.Command.Env["GOTMPDIR"])
+	require.Equal(t, "local", request.Command.Env["GOTOOLCHAIN"])
+	for _, value := range request.Command.Env {
+		require.NotContains(t, value, "/usr/local", "Linux guest paths must not leak into a host check")
+	}
+	require.NoDirExists(t, scratch, "the scratch directory is removed when the check ends")
+}
+
+func TestWindowsCheckFailsClosedWithoutAHostExecutor(t *testing.T) {
+	options := withWindowsCheck(t, flowOptions(t), nil)
+	calls := []string{}
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	_, err = engine.Run(t.Context())
+	require.ErrorContains(t, err, "host executor")
+}
+
+func TestFailedWindowsCheckRoutesTheSameBoundedRetry(t *testing.T) {
+	host := &checkExecutor{fail: 1}
+	options := withWindowsCheck(t, flowOptions(t), host)
+	calls := []string{}
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	result, err := engine.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{"analyst", "coder", "coder"}, calls, "a failing Windows check feeds the implementer, then passes")
+	require.Equal(t, a2a.TaskStateCompleted, result.Task.Status.State)
+	require.Len(t, host.requests, 2)
+}
+
+// TestWindowsCheckEndToEndOnTheHost drives the engine's real check path through the real helper: a `go test` found
+// on the host PATH runs in a processcontainer over a read-only workspace. Opt in with MINT_MXC_SMOKE_HOST set to a
+// helper built from this tree.
+func TestWindowsCheckEndToEndOnTheHost(t *testing.T) {
+	helper := os.Getenv("MINT_MXC_SMOKE_HOST")
+	if helper == "" || runtime.GOOS != "windows" {
+		t.Skip("opt-in Windows host check; set MINT_MXC_SMOKE_HOST to a helper built from this tree")
+	}
+	host, err := mxc.New(mxc.Config{Helper: helper, Backend: "processcontainer", AcceptHostIsolation: true})
+	require.NoError(t, err)
+	options := withWindowsCheck(t, flowOptions(t), nil)
+	options.HostExecutor = host
+	options.Runner = runnerFunc(func(context.Context, AgentRequest) (*a2a.Message, error) {
+		return nil, errors.New("agents are not used by this test")
+	})
+	for name, body := range map[string]string{
+		"go.mod":      "module example.test/e2e\n\ngo 1.21\n",
+		"e2e_test.go": "package e2e\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(options.Workspace, name), []byte(body), 0o600))
+	}
+	before, err := WorkspaceDigest(options.Workspace)
+	require.NoError(t, err)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	binding := handoff.Binding{Run: "run", Stage: "checks", Sender: "mint", Recipient: "mint", Attempt: 1, Sequence: 1, TaskID: "run", ContextID: "ctx"}
+	check := config.Check{Name: "win-test", RunsOn: "windows", Command: []string{"go", "test", "./..."}}
+	result, err := engine.execCheck(t.Context(), nil, binding, check)
+	require.NoError(t, err)
+	require.Zero(t, result.ExitCode, "output: %s\nstderr: %s", result.Output, result.Error)
+	require.Contains(t, result.Output, "ok")
+	after, err := WorkspaceDigest(options.Workspace)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a host check must leave the workspace untouched")
+}

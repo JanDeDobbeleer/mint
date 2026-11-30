@@ -62,3 +62,48 @@ func TestDaemonRejectsLegacyPolicyAndCapabilityEscalation(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+const (
+	exampleExecution = "execution:\n  backend: wslc\n"
+	exampleCheck     = "      - { name: test, command: [go, test, '-mod=vendor', ./...] }\n"
+	hostBlock        = "  host:\n    accept_host_isolation: true\n"
+	windowsCheck     = "      - { name: win-test, runs_on: windows, command: [go, test, ./...] }\n"
+)
+
+func TestWindowsChecksRunOnTheHostOnlyWhenAcceptedAndMaintainerGated(t *testing.T) {
+	base := daemonExample(t)
+	require.Contains(t, base, exampleExecution)
+	require.Contains(t, base, exampleCheck)
+	withHost := strings.Replace(base, exampleExecution, exampleExecution+hostBlock, 1)
+	withWindows := strings.Replace(withHost, exampleCheck, exampleCheck+windowsCheck, 1)
+
+	cfg, err := Parse([]byte(withWindows), "mint.yaml", Options{Daemon: true})
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Execution.Host)
+	require.True(t, cfg.Execution.Host.AcceptHostIsolation)
+	checks := cfg.Projects["example"].Checks
+	require.Len(t, checks, 3)
+	require.Empty(t, checks[0].RunsOn, "an unset runs_on keeps the Linux default")
+	require.Equal(t, "windows", checks[1].RunsOn)
+	require.Empty(t, checks[2].RunsOn)
+
+	for name, c := range map[string]struct{ data, want string }{
+		"no host block": {strings.Replace(base, exampleCheck, exampleCheck+windowsCheck, 1), "execution.host"},
+		"host not accepted": {
+			strings.Replace(withWindows, "accept_host_isolation: true", "accept_host_isolation: false", 1),
+			"accept_host_isolation",
+		},
+		"unknown runs_on": {
+			strings.Replace(withWindows, windowsCheck, strings.Replace(windowsCheck, "windows", "macos", 1), 1),
+			"must be linux or windows",
+		},
+		"customer sender": {strings.Replace(withWindows, "trust: maintainer", "trust: customer", 1), "maintainer senders only"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(c.data), "mint.yaml", Options{Daemon: true})
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+	_, err = Parse([]byte(withHost), "mint.yaml", Options{Daemon: true})
+	require.NoError(t, err, "a host block without a Windows check is allowed")
+}

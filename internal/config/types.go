@@ -129,6 +129,8 @@ type Agent struct {
 
 // Execution selects a certified offline backend, never an online agent container.
 type Execution struct {
+	// Host enables Windows checks on the host in a processcontainer. It is absent by default.
+	Host        *HostExecution    `yaml:"host"`
 	Commands    map[string]string `yaml:"commands"`
 	Environment map[string]string `yaml:"environment"`
 	Helper      string            `yaml:"helper"`
@@ -157,9 +159,17 @@ type Sender struct {
 	Trust string `yaml:"trust"`
 }
 
-// Check is a deterministic command Mint runs in the runtime after an agent stage.
+// HostExecution configures the host processcontainer used by `runs_on: windows` checks.
+// It shares the host kernel and does not attest denial of device paths, so it must be accepted explicitly.
+type HostExecution struct {
+	AcceptHostIsolation bool `yaml:"accept_host_isolation"`
+}
+
+// Check is a deterministic command Mint runs after an agent stage. RunsOn is "linux" (the default, the configured
+// MXC backend) or "windows" (the host processcontainer, which needs execution.host).
 type Check struct {
 	Name    string   `yaml:"name"`
+	RunsOn  string   `yaml:"runs_on"`
 	Command []string `yaml:"command"`
 }
 

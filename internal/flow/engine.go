@@ -110,6 +110,7 @@ type Options struct {
 	Config           *config.Config
 	Runner           AgentRunner
 	Executor         rt.Executor
+	HostExecutor     rt.Executor // runs `runs_on: windows` checks on the host; nil when none is configured
 	Actions          Actions
 	Waiter           Waiter
 	Checkpoint       func(*Result) error
@@ -761,10 +762,6 @@ func (e *Engine) newBroker(profile core.ToolPolicy, sandbox string, binding hand
 	if err != nil {
 		return nil, err
 	}
-	output := e.options.Config.Output
-	if e.project.Output != nil {
-		output = *e.project.Output
-	}
 	commands := maps.Clone(e.options.Config.Execution.Commands)
 	for name, path := range commands {
 		commands[name] = strings.ReplaceAll(path, "${workspace}", e.options.Workspace)
@@ -779,12 +776,23 @@ func (e *Engine) newBroker(profile core.ToolPolicy, sandbox string, binding hand
 	for name, value := range e.options.Config.Execution.Environment {
 		environment[name] = strings.ReplaceAll(value, "${workspace}", e.options.Workspace)
 	}
+	return e.assembleBroker(profile, binding, e.options.Executor, policy, commands, environment)
+}
+
+// assembleBroker builds a broker over one executor and one resolved execution policy. The Linux path and the host
+// (Windows) check path differ only in those inputs.
+func (e *Engine) assembleBroker(profile core.ToolPolicy, binding handoff.Binding, executor rt.Executor,
+	policy core.ExecutionPolicy, commands, environment map[string]string) (*broker.Broker, error) {
+	output := e.options.Config.Output
+	if e.project.Output != nil {
+		output = *e.project.Output
+	}
 	credentials := []broker.FetchCredential{}
 	if profile.Allows(core.ToolFetch) {
 		credentials = e.options.FetchCredentials
 	}
 	return broker.New(broker.Options{
-		Executor: e.options.Executor, Policy: profile, Execution: policy, Workspace: e.options.Workspace,
+		Executor: executor, Policy: profile, Execution: policy, Workspace: e.options.Workspace,
 		Commands: commands, Environment: environment,
 		FetchCredentials: credentials,
 		Owner:            binding.Run + "/" + binding.Stage, Revision: fmt.Sprintf("%s-%d", binding.Run, binding.Sequence),

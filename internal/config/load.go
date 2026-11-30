@@ -438,8 +438,21 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 			}
 		}
 		for i, ch := range pr.Checks {
+			cp := fmt.Sprintf("%s.checks[%d]", path, i)
 			if ch.Name == "" || len(ch.Command) == 0 || slices.Contains(ch.Command, "") {
-				p.add(fmt.Sprintf("%s.checks[%d]", path, i), "a check needs a name and a command without empty arguments")
+				p.add(cp, "a check needs a name and a command without empty arguments")
+			}
+			switch ch.RunsOn {
+			case "", "linux":
+			case "windows":
+				if c.Execution.Host == nil {
+					p.add(cp+".runs_on", "windows checks need execution.host with accept_host_isolation: true")
+				}
+				if slices.ContainsFunc(pr.Senders, func(s Sender) bool { return s.Trust != "maintainer" }) {
+					p.add(cp+".runs_on", "windows checks run on the host, so the project may list maintainer senders only")
+				}
+			default:
+				p.add(cp+".runs_on", "must be linux or windows")
 			}
 		}
 		c.validateIntegration(p, path+".integration", pr.Integration)

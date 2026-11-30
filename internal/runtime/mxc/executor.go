@@ -42,8 +42,8 @@ type Config struct {
 }
 
 type Executor struct {
-	config Config
 	helper string
+	config Config
 }
 
 var _ runtime.Executor = (*Executor)(nil)
@@ -125,24 +125,24 @@ func New(config Config) (*Executor, error) {
 func (e *Executor) Name() string { return "mxc" }
 
 type request struct {
-	Version     string            `json:"version"`
-	Operation   string            `json:"operation"`
+	Env         map[string]string `json:"env"`
+	Dir         string            `json:"dir"`
 	Backend     string            `json:"backend"`
 	Image       string            `json:"image"`
 	ImageTar    string            `json:"image_tar"`
 	StoragePath string            `json:"storage_path"`
 	Path        string            `json:"path"`
-	Args        []string          `json:"args"`
-	Dir         string            `json:"dir"`
-	Env         map[string]string `json:"env"`
-	ReadOnly    []string          `json:"readonly"`
+	Operation   string            `json:"operation"`
+	Version     string            `json:"version"`
 	ReadWrite   []string          `json:"readwrite"`
+	Args        []string          `json:"args"`
+	ReadOnly    []string          `json:"readonly"`
 	Denied      []string          `json:"denied"`
 	Input       []byte            `json:"input"`
 	WallMS      uint64            `json:"wall_ms"`
 	StallMS     uint64            `json:"stall_ms"`
-	CPUs        uint32            `json:"cpus"`
 	MemoryMB    uint64            `json:"memory_mb"`
+	CPUs        uint32            `json:"cpus"`
 	// AcceptHostIsolation is sent only for processcontainer.
 	AcceptHostIsolation bool `json:"accept_host_isolation"`
 }

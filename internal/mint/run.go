@@ -201,6 +201,10 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if err != nil {
 		return err
 	}
+	hostExecutor, err := newHostExecutor(cfg, options.helper)
+	if err != nil {
+		return err
+	}
 	stateRoot := cfg.StateDirectory
 	if stateRoot == "" {
 		stateRoot = filepath.Join(dir, "runs")
@@ -344,7 +348,7 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 	if options.preflight {
-		return preflightFlow(ctx, cfg, options, executor, workspace, runDir, denied, stdout)
+		return preflightFlow(ctx, cfg, options, executor, hostExecutor, workspace, runDir, denied, stdout)
 	}
 	checkpointPath := filepath.Join(runDir, "checkpoint.json")
 	var actions flow.Actions
@@ -369,7 +373,7 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	engine, err = flow.New(ctx, flow.Options{
 		Config: cfg, Project: options.project, Flow: options.flow, Start: options.stage, Workspace: workspace,
 		StateDirectory: runDir, Prompt: options.prompt, DeniedPaths: denied, Secrets: secrets,
-		Runner: runner, Executor: executor, Resume: checkpoint, Actions: actions, FetchCredentials: fetchCredentials,
+		Runner: runner, Executor: executor, HostExecutor: hostExecutor, Resume: checkpoint, Actions: actions, FetchCredentials: fetchCredentials,
 		Checkpoint: func(result *flow.Result) error {
 			replay, err := engine.ReplaySnapshot()
 			if err != nil {
@@ -399,11 +403,11 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	return runErr
 }
 
-func preflightFlow(ctx context.Context, cfg *daemonconfig.Config, options runOptions, executor rt.Executor,
+func preflightFlow(ctx context.Context, cfg *daemonconfig.Config, options runOptions, executor, hostExecutor rt.Executor,
 	workspace, runDir string, denied []string, stdout io.Writer) error {
 	engine, err := flow.New(ctx, flow.Options{
 		Config: cfg, Project: options.project, Flow: options.flow, Start: options.stage, Workspace: workspace,
-		StateDirectory: runDir, DeniedPaths: denied, Runner: localAgentRunner{}, Executor: executor, Actions: capabilityActions{},
+		StateDirectory: runDir, DeniedPaths: denied, Runner: localAgentRunner{}, Executor: executor, HostExecutor: hostExecutor, Actions: capabilityActions{},
 	})
 	if err != nil {
 		return err
