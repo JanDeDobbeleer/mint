@@ -81,8 +81,7 @@ matching `wslcsdk.dll` beside `mint-mxc.exe`, and create the configured private 
 certified profile pins its image and DLL hashes, SDK contract, WSL 3.0.5 and kernel 6.18.58.1-1; a different image, DLL
 or runtime needs certification rather than a silent downgrade.
 
-`mint run` runs one flow locally against a prepared workspace, which is useful for a capability preflight (`--preflight`)
-before serving. `mint serve --once` polls once and runs what it finds.
+`mint serve --once` polls once, runs what it finds and exits, which is a quick way to try a configuration.
 
 ### GitHub App enrolment
 

@@ -75,10 +75,10 @@ maintainer re-applies the label. There is no multi-machine coordination; run one
 | `runtime/docker` | 78 | REMOVED | No Docker backend. |
 | `runtime/hostsandbox` | 247 | REMOVED | Interactive-launch compatibility only. |
 | `config` | 1328 | TRIM | Drop `schedule` and `vault` coupling; one YAML shape. |
-| `flow` | 1405 | TRIMMED | Stages, budgets, handoff routing, `prepare` and `checks`. Durable mode, `wait` stages, retry parking and recoverable actions are gone. Resume and checkpoints stay for `mint run`. |
+| `flow` | 1405 | TRIMMED | Stages, budgets, handoff routing, `prepare` and `checks`. Durable mode, `wait` stages, retry parking and recoverable actions are gone. Resume and checkpoints went with `mint run`. |
 | `daemon` | 1301 | TRIM | Keep `router`, `supervisor`, `workflow`. Delete `cron.go`. |
 | `action` | 504 | TRIM | Keep push, PR, comment, checks. |
-| `state` | 253 | OPEN | Only the local PAT publishing path still uses it; see "Order of work". |
+| `state` | 253 | REMOVED | Only the local PAT publishing path used it. |
 | `vault` | 682 | TRIM | Named credentials only: App key, Copilot token. |
 | `mint` (CLI) | 2542 | TRIM | Keep `serve`, `run`, `setup`/`creds`/`image`/`app`. |
 | `journal` | 2423 | REMOVED | Largest package. Signed journals and retry/replay are not needed to listen-route-run-report. |
@@ -183,8 +183,8 @@ Limits, stated plainly:
 3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
 4. **Done.** Removed `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode, `environment` (with `mint image` and the workflow Prepare hook), the run `journal`, the merge `integration` gate and the `schedule` parser, replaced by the label claim and `publish.Push` (see "Run lifecycle").
 5. **Done.** Dropped the legacy v1 config schema: `version: 2` is the only accepted value, and hooks, network bundles, sandbox network and credentials, global triggers, retry, per-runtime limits, `runs_on` on a project, agent `args` and `resume`, config reload and the legacy example are gone. The execution backend is now required instead of defaulting to the weakly isolated `processcontainer`.
-6. **Done.** Trimmed the flow engine: removed durable mode, the waiter and `wait` stages (and the `wait` key in config), feedback, retry parking with `ErrRetry`, recoverable actions and their checkpoint fields. Local resume and checkpoints remain because `mint run --resume` uses them; whether that command stays is item 7. `engine.go` is 863 lines, down from 973.
-7. **Open: decide the fate of `mint run`, `state` and the PAT publishing path** (`action/github`, `identity` PAT). They serve a local one-shot run that the daemon does not need.
+6. **Done.** Trimmed the flow engine: removed durable mode, the waiter and `wait` stages (and the `wait` key in config), feedback, retry parking with `ErrRetry`, recoverable actions, and then, with `mint run`, resume, signed checkpoints, the capability probe and the explicit start stage. `handoff` lost its replay snapshot and restore.
+7. **Done.** Removed `mint run`, the PAT-backed GitHub client path, the local publishing action, the `state` package, the operator-PAT credential, and the older Copilot CLI adapter that only it and the interactive launcher used (`agent`, `copilot.Agent`, `hostenv`, the fake-CLI test helper and the `core` types that described an agent process). Only the SDK controller remains.
 8. **Open: startup sweep** of leftover Mint-named WSLC containers after a crash.
-9. **Open:** the merge-only parts of the `githubtest` fixture (`/merges`, merge modes) have no users.
 10. **Done.** Removed the dead v1 policy compiler: `copilot.CompilePolicy` and its golden files, `core.Policy` and `core.NetPolicy`, and `AgentRequest.Policy`.
+11. **Open: small leftovers.** The vault still holds the interactive launcher's per-repository token store and the journal-era state-signing key, plus credential names for email, WhatsApp and webhooks that nothing reads. `source.Source.Reply` and `core.Message`, `core.ErrTransient` and `core.ErrUnknownChecker` have no callers. The `githubtest` fixture keeps its merge-only parts. `identity` still defines a merge role nothing requests.
