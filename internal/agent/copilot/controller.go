@@ -445,8 +445,7 @@ func (s *sdkControllerSession) abort(ctx context.Context) error { return s.sessi
 
 func (s *sdkControllerSession) close() error {
 	defer s.client.ForceStop()
-	// The SDK waits for its direct CLI process, not its entire process tree.
-	return errors.Join(s.client.Stop(), core.ErrUnverifiedShutdown)
+	return s.client.Stop()
 }
 
 func toolDescription(name string) string {

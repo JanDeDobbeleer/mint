@@ -547,9 +547,6 @@ func validEnv(key string) bool {
 
 func (e *Executor) exchange(ctx context.Context, req request) (response, error) {
 	var zero response
-	if req.Backend == "wslc" {
-		return zero, &Failure{"WSLC is disabled: the pinned MXC SDK does not report all container teardown failures"}
-	}
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > maxFrame {
 		return zero, &Failure{"request frame too large or invalid"}

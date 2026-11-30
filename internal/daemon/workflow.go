@@ -23,7 +23,6 @@ import (
 
 	githubaction "github.com/JanDeDobbeleer/mint/internal/action/github"
 	"github.com/JanDeDobbeleer/mint/internal/broker"
-	"github.com/JanDeDobbeleer/mint/internal/cleanup"
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
@@ -48,7 +47,6 @@ type WorkflowOptions struct {
 	Runner         flow.AgentRunner
 	Executor       rt.Executor
 	Bindings       map[string]ProjectBinding
-	Cleanup        *cleanup.Manager
 	Prepare        func(context.Context, string, map[string]source.File, string) error
 	Signing        core.Secret
 	ConfigDigest   string
@@ -118,7 +116,11 @@ func snapshotFiles(files map[string]source.File) map[string]flow.File {
 
 var errWorkspaceCleanup = errors.New("cannot clean up incomplete offline workspace")
 
-func stageFilesWithCleanup(files map[string]source.File, remove func(string) error, register func(string) error) (path string, resultErr error) {
+func stageFiles(files map[string]source.File) (string, error) {
+	return stageFilesWithCleanup(files, os.RemoveAll)
+}
+
+func stageFilesWithCleanup(files map[string]source.File, remove func(string) error) (path string, resultErr error) {
 	directory, err := os.MkdirTemp("", "mint-workspace-")
 	if err != nil {
 		return "", errors.New("cannot allocate private offline workspace")
@@ -131,11 +133,6 @@ func stageFilesWithCleanup(files map[string]source.File, remove func(string) err
 			}
 		}
 	}()
-	if register != nil {
-		if err := register(directory); err != nil {
-			return "", err
-		}
-	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return "", errors.New("cannot open private offline workspace")
@@ -329,22 +326,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 		return recoveryFailureState(err), err
 	}
 	var uncertainShutdown atomic.Bool
-	var workspaceEntry *cleanup.Entry
-	registerWorkspace := func(path string) error {
-		if w.options.Cleanup == nil {
-			return nil
-		}
-		var err error
-		workspaceEntry, err = w.options.Cleanup.Begin(path, "workspace")
-		return err
-	}
-	removeWorkspace := func(path string) error {
-		if workspaceEntry != nil {
-			return w.options.Cleanup.Finish(workspaceEntry)
-		}
-		return os.RemoveAll(path)
-	}
-	workspace, err := stageFilesWithCleanup(files, removeWorkspace, registerWorkspace)
+	workspace, err := stageFiles(files)
 	if err != nil {
 		if errors.Is(err, errWorkspaceCleanup) {
 			return "attention", err
@@ -357,7 +339,7 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 			resultErr = errors.Join(resultErr, fmt.Errorf("%w; retained offline workspace: %s", core.ErrUnverifiedShutdown, workspace))
 			return
 		}
-		if err := removeWorkspace(workspace); err != nil {
+		if err := os.RemoveAll(workspace); err != nil {
 			resultState = "attention"
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove offline workspace: %w", err))
 		}
@@ -366,30 +348,17 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 	if err != nil {
 		return "failed", errors.New("cannot allocate isolated controller storage")
 	}
-	var controllerEntry *cleanup.Entry
 	defer func() {
 		if uncertainShutdown.Load() {
 			resultState = "attention"
 			resultErr = errors.Join(resultErr, fmt.Errorf("%w; retained controller storage: %s", core.ErrUnverifiedShutdown, controller))
 			return
 		}
-		var err error
-		if controllerEntry != nil {
-			err = w.options.Cleanup.Finish(controllerEntry)
-		} else {
-			err = os.RemoveAll(controller)
-		}
-		if err != nil {
+		if err := os.RemoveAll(controller); err != nil {
 			resultState = "attention"
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove controller storage: %w", err))
 		}
 	}()
-	if w.options.Cleanup != nil {
-		controllerEntry, err = w.options.Cleanup.Begin(controller, "controller")
-		if err != nil {
-			return "attention", fmt.Errorf("track controller storage: %w", err)
-		}
-	}
 	if w.options.Prepare != nil {
 		if err := w.options.Prepare(ctx, job.Project, baseline, workspace); err != nil {
 			return "input_required", err

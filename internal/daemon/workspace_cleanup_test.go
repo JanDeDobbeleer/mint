@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/stretchr/testify/require"
 
-	"github.com/JanDeDobbeleer/mint/internal/cleanup"
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
@@ -31,7 +29,7 @@ func TestStageFilesReportsCleanupFailure(t *testing.T) {
 	path, err := stageFilesWithCleanup(map[string]source.File{"../invalid": {}}, func(directory string) error {
 		allocated = directory
 		return cleanupErr
-	}, nil)
+	})
 	t.Cleanup(func() {
 		if allocated != "" {
 			require.NoError(t, os.RemoveAll(allocated))
@@ -49,7 +47,7 @@ func TestStageFilesRemovesIncompleteWorkspace(t *testing.T) {
 	path, err := stageFilesWithCleanup(map[string]source.File{"../invalid": {}}, func(directory string) error {
 		allocated = directory
 		return os.RemoveAll(directory)
-	}, nil)
+	})
 	require.Empty(t, path)
 	require.ErrorContains(t, err, "unsafe")
 	require.NotErrorIs(t, err, errWorkspaceCleanup)
@@ -114,12 +112,6 @@ func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 			return nil, core.ErrUnverifiedShutdown
 		}),
 	}}
-	if goruntime.GOOS == "windows" {
-		manager, err := cleanup.New(controllerRoot, os.TempDir(), []byte(strings.Repeat("x", 32)))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, manager.Close()) })
-		worker.options.Cleanup = manager
-	}
 	status, err := worker.Run(t.Context(), trigger)
 	t.Cleanup(func() {
 		if workspace != "" {
@@ -133,25 +125,8 @@ func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 	require.ErrorContains(t, err, workspace)
 	entries, err := os.ReadDir(controllerRoot)
 	require.NoError(t, err)
-	var controller string
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "controller-") {
-			controller = filepath.Join(controllerRoot, entry.Name())
-		}
-	}
-	require.NotEmpty(t, controller)
-	require.DirExists(t, controller)
-	if worker.options.Cleanup != nil {
-		require.NoError(t, worker.options.Cleanup.Sweep())
-		require.DirExists(t, workspace)
-		require.DirExists(t, controller)
-		ledger, err := os.ReadDir(filepath.Join(controllerRoot, "cleanup-ledger-v2"))
-		require.NoError(t, err)
-		require.Len(t, ledger, 2)
-		for _, entry := range ledger {
-			require.True(t, strings.HasSuffix(entry.Name(), ".active"))
-		}
-	}
+	require.Len(t, entries, 1)
+	require.DirExists(t, filepath.Join(controllerRoot, entries[0].Name()))
 }
 
 type uncertainExecutor struct{}

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/stretchr/testify/require"
 
-	"github.com/JanDeDobbeleer/mint/internal/cleanup"
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
@@ -165,12 +163,6 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	options := WorkflowOptions{Config: cfg, Signing: key, ConfigDigest: strings.Repeat("c", 64),
 		StateDirectory: t.TempDir(), Owner: "worker", Executor: executor,
 		Bindings: map[string]ProjectBinding{"example": {Source: reader, Journal: log, API: git, Integration: gate}}}
-	if goruntime.GOOS == "windows" {
-		manager, err := cleanup.New(options.StateDirectory, os.TempDir(), []byte(strings.Repeat("x", 32)))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, manager.Close()) })
-		options.Cleanup = manager
-	}
 	options.Runner = workflowRunner(func(ctx context.Context, request flow.AgentRequest) (*a2a.Message, error) {
 		calls = append(calls, request.Name)
 		if request.Name == "analyst" {
@@ -255,14 +247,5 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	}
 	entries, err := os.ReadDir(options.StateDirectory)
 	require.NoError(t, err)
-	if options.Cleanup != nil {
-		require.Len(t, entries, 1)
-		require.Equal(t, "cleanup-ledger-v2", entries[0].Name())
-		ledger, err := os.ReadDir(filepath.Join(options.StateDirectory, "cleanup-ledger-v2"))
-		require.NoError(t, err)
-		require.Len(t, ledger, 1)
-		require.Equal(t, "sweep.lock", ledger[0].Name())
-	} else {
-		require.Empty(t, entries)
-	}
+	require.Empty(t, entries)
 }

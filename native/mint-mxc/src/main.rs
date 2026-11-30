@@ -493,37 +493,11 @@ fn capture(
     })
 }
 
-fn cleanup_status(warnings: &[String], termination: Option<&str>) -> Result<(), String> {
-    if !warnings.is_empty() {
-        return Err(format!("MXC warnings: {}", warnings.join("; ")));
-    }
-    if let Some(reason) = termination {
-        return Err(reason.to_string());
-    }
-    Ok(())
-}
-
-fn stop_started(process: &mut v1::MxcProcess) -> Result<(), String> {
-    process
-        .kill()
-        .map_err(|e| format!("boundary kill failed: {e}"))?;
-    process
-        .wait()
-        .map_err(|e| format!("boundary cleanup failed: {e}"))?;
-    cleanup_status(&process.warnings(), None)
-}
-
 fn execute(req: Request) -> Response {
     let mut response = Response::new();
     let run = || -> Result<(i32, Vec<u8>, Vec<u8>, bool), String> {
         if req.version != VERSION {
             return Err("protocol version mismatch".into());
-        }
-        if req.backend == "wslc" {
-            return Err(
-                "WSLC is disabled: the pinned MXC SDK does not report all container teardown failures"
-                    .into(),
-            );
         }
         require_offline_isolation(&req.backend)?;
         let policy = compile(&req)?;
@@ -559,13 +533,23 @@ fn execute(req: Request) -> Response {
         }
         let mut process = v1::spawn(policy, Default::default()).map_err(|e| e.to_string())?;
         if owner_gone.load(Ordering::Acquire) {
-            stop_started(&mut process)?;
+            process
+                .kill()
+                .map_err(|e| format!("boundary kill failed: {e}"))?;
+            process
+                .wait()
+                .map_err(|e| format!("boundary cleanup failed: {e}"))?;
             return Err("owner disconnected".into());
         }
         let mut started_frame = Response::new();
         started_frame.stage = "started";
         if let Err(error) = write_response(&started_frame) {
-            stop_started(&mut process)?;
+            process
+                .kill()
+                .map_err(|e| format!("boundary kill failed: {e}"))?;
+            process
+                .wait()
+                .map_err(|e| format!("boundary cleanup failed: {e}"))?;
             return Err(format!("cannot report startup: {error}"));
         }
         let started = Instant::now();
@@ -580,7 +564,12 @@ fn execute(req: Request) -> Response {
             .map(|s| capture(s, started, activity.clone()));
         let stdin = process.take_stdin();
         if stdin.is_none() && (!input.is_empty() || req.backend == "wslc") {
-            stop_started(&mut process)?;
+            process
+                .kill()
+                .map_err(|e| format!("boundary kill failed: {e}"))?;
+            process
+                .wait()
+                .map_err(|e| format!("boundary cleanup failed: {e}"))?;
             return Err("backend does not support stdin".into());
         }
         let wslc = req.backend == "wslc";
@@ -675,7 +664,9 @@ fn execute(req: Request) -> Response {
         if let Some(error) = kill_error {
             return Err(format!("boundary kill failed: {error}"));
         }
-        cleanup_status(&warnings, termination.as_deref())?;
+        if let Some(reason) = termination {
+            return Err(reason);
+        }
         if !input_writer.is_finished() {
             return Err("stdin did not close after boundary cleanup".into());
         }
@@ -683,6 +674,9 @@ fn execute(req: Request) -> Response {
             .join()
             .map_err(|_| "stdin writer panicked")?
             .map_err(|e| format!("stdin delivery failed: {e}"))?;
+        if !warnings.is_empty() {
+            return Err(format!("MXC warnings: {}", warnings.join("; ")));
+        }
         match outcome {
             WaitResult::Exited(code) => Ok((code, out, err, trunc_out || trunc_err)),
             WaitResult::TimedOut => Err("SDK timeout".into()),
@@ -732,35 +726,6 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
-
-    #[test]
-    fn cleanup_warnings_override_owner_disconnect() {
-        assert_eq!(
-            cleanup_status(&["teardown failed".into()], Some("owner disconnected")),
-            Err("MXC warnings: teardown failed".into())
-        );
-        assert_eq!(
-            cleanup_status(&[], Some("owner disconnected")),
-            Err("owner disconnected".into())
-        );
-        assert!(cleanup_status(&[], None).is_ok());
-    }
-
-    #[test]
-    fn wslc_is_gated_before_any_backend_operation() {
-        for operation in ["probe", "exec"] {
-            let req: Request = serde_json::from_value(serde_json::json!({
-                "version": VERSION,
-                "operation": operation,
-                "backend": "wslc",
-                "path": "/bin/true"
-            }))
-            .unwrap();
-            let response = execute(req);
-            assert!(response.error.unwrap().contains("WSLC is disabled"));
-            assert_eq!(response.stage, "result");
-        }
-    }
 
     #[test]
     fn uncertified_backends_cannot_start() {

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/JanDeDobbeleer/mint/internal/broker"
-	"github.com/JanDeDobbeleer/mint/internal/cleanup"
 	daemonconfig "github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/daemon"
@@ -220,51 +219,8 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	if stateRoot == "" {
 		stateRoot = filepath.Join(directory, "runs")
 	}
-	stateRoot, err = filepath.Abs(stateRoot)
-	if err != nil {
-		return errors.New("cannot resolve private controller storage")
-	}
 	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
 		return errors.New("cannot initialize private controller storage")
-	}
-	var reporting sync.Mutex
-	var cleanupManager *cleanup.Manager
-	if runtime.GOOS == "windows" {
-		cleanupSecret, err := store.DeriveKey("mint:cleanup-ledger:v2", 32)
-		if err != nil {
-			return err
-		}
-		defer cleanupSecret.Destroy()
-		cleanupKey := []byte(cleanupSecret.Reveal())
-		cleanupManager, err = cleanup.New(stateRoot, os.TempDir(), cleanupKey)
-		clear(cleanupKey)
-		if err != nil {
-			return fmt.Errorf("initialize cleanup ledger: %w", err)
-		}
-		cleanupCtx, stopCleanup := context.WithCancel(ctx)
-		cleanupDone := make(chan struct{})
-		go func() {
-			defer close(cleanupDone)
-			ticker := time.NewTicker(15 * time.Minute)
-			defer ticker.Stop()
-			for {
-				if err := cleanupManager.Sweep(); err != nil {
-					reporting.Lock()
-					_, _ = fmt.Fprintf(stderr, "mint: cleanup: %s\n", secretfilter.Redact(err.Error(), secrets))
-					reporting.Unlock()
-				}
-				select {
-				case <-cleanupCtx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
-		defer func() {
-			stopCleanup()
-			<-cleanupDone
-			returned = errors.Join(returned, cleanupManager.Close())
-		}()
 	}
 	approvalKey, err := store.DeriveKey(environmentKeyInfo, 32)
 	if err != nil {
@@ -286,7 +242,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		denied = append(denied, home)
 	}
 	worker, err := daemon.NewWorkflows(daemon.WorkflowOptions{
-		Config: cfg, Runner: runner, Executor: executor, Bindings: bindings, Cleanup: cleanupManager,
+		Config: cfg, Runner: runner, Executor: executor, Bindings: bindings,
 		Signing: signing, ConfigDigest: configDigest, StateDirectory: stateRoot,
 		Owner: owner, Secrets: secrets, DeniedPaths: denied,
 		Prepare: func(_ context.Context, _ string, files map[string]source.File, workspace string) error {
@@ -336,6 +292,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		}
 		return nil
 	}
+	var reporting sync.Mutex
 	var integrationMu sync.Mutex
 	lastIntegration := make(map[string]time.Time)
 	var initial []daemon.Job
