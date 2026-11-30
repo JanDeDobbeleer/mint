@@ -1,6 +1,6 @@
 # Trimmed target layout (proposal)
 
-Status: **decisions settled. Windows checks run on the host in an MXC ProcessContainer (maintainer-gated); the helper opt-in, host tool resolution, the named-pipe measurement and `runs_on` are implemented and verified. The prepare stage and the deletions are next.**
+Status: **decisions settled. Windows checks run on the host in an MXC ProcessContainer (maintainer-gated); the helper opt-in, host tool resolution, the named-pipe measurement and `runs_on` are implemented and verified. The prepare stage is implemented and verified. The deletions are next.**
 
 ## Scope
 
@@ -126,28 +126,35 @@ Proven on this host and kept as the fallback if the risk stops being acceptable:
 ## Decisions (settled)
 
 - **Listener: poll.** REST events with ETags, no public endpoint.
-- **Dependencies: vendor, via a prepare stage.** The toolchain is baked into the image. Dependencies are vendored into the workspace by a **prepare stage** that runs before the offline implementer (see below). `environment` is cut.
+- **Dependencies: vendor, via a prepare stage.** The toolchain is baked into the image. Dependencies are fetched by a **prepare stage** that runs online before the offline implementer, filling a module cache under `.mint-cache` (or a `vendor/` tree, if the operator chooses `go mod vendor`); see below. `environment` is cut.
 - **`vault`: keep, trimmed.**
 - **Interactive `mint` command and `hostsandbox`: dropped.** `identity` loses its PAT path.
-- **Windows scope:** checks only (`runs_on: windows`), run on the host in an MXC ProcessContainer, maintainer-label gated. Workspaces, agents and prepare stay Linux. VM is the unbuilt fallback.
+- **Windows scope:** checks only (`runs_on: windows`), run on the host in an MXC ProcessContainer, maintainer-label gated. Workspaces and agents stay Linux; the prepare stage also runs on the host (the only backend that can be online). VM is the unbuilt fallback.
 
 ## Prepare stage
 
-The offline implementer cannot fetch dependencies, so a deterministic online step runs first.
+The offline stages cannot fetch dependencies, so a deterministic online step runs first. It is implemented as the built-in action `prepare`, which sits in a flow like `checks` does: `prepare: { action: prepare, next: analyze }`.
 
-- Declared in the repo's flow file on the **default branch** (never from the PR branch): an ordered list of argv commands, for example `[go, mod, vendor]`.
-- Runs in an Executor boundary with **network enabled and no agent**. The workspace is read-write so the vendor directory lands in it.
-- Output is the workspace only. The implement stage then starts in a **new offline boundary** over that workspace.
-- Fails closed: any non-zero exit stops the flow and reports on the issue or PR.
-- Risk to state plainly: commands run online with the repo's code present. `go mod vendor` does not execute dependency code, but `npm install`, `pip install`, build scripts and similar can. Prepare commands are therefore maintainer-authored, allowlisted by command, and run only for senders at maintainer trust. Never drive them from issue or PR text.
-- Network for prepare should be limited to the package proxy where the backend can enforce it. WSLC can restrict egress, so prepare runs on WSLC.
-- The prepare stage is not agent-driven, so a compromised analyst cannot add to it.
+- **Commands come from Mint's own configuration**, in `projects.<name>.prepare` (a list of `{ name, command }`, at most 16). Never from a repository, an agent or an issue text. That makes the operator's config the allowlist.
+- **It runs on the host in the MXC `processcontainer`, not on WSLC.** The helper hard-codes an offline network for every backend, and an online WSLC would need the custom-proxy work that was never built, so the host container is the only backend that can do this. A new helper request field `online` grants **internet egress only** (`internetClient`); private-network and host-loopback traffic stay blocked. Measured on this host: the Go module proxy answers, a listener on host loopback and one on the host's LAN address are both unreachable from the container.
+- **Only Mint's prepare stage can ask for the network.** `ExecutionPolicy.Validate` still forbids networking and is unchanged. The request travels as `ExecRequest.Online`, set from an internal `broker.Options.Online` that only the prepare stage's broker carries. Agent tool inputs reject an `online` key, and the executor refuses it unless the backend is `processcontainer` with `accept_host_isolation` set.
+- **Config guards:** a project with `prepare` commands needs `execution.host` and maintainer-only senders, and a prepare command cannot set `runs_on`.
+- **The workspace is read-write, the caches live under `.mint-cache`.** The environment points `GOPATH`, `GOCACHE` and `GOTMPDIR` there, which snapshots and publication already skip. `go mod download` therefore fills a module cache the offline stages read, with nothing large landing in the workspace. `go mod vendor` also works; whatever a command writes outside `.mint-cache` is absorbed into the baseline afterwards, so it is never published as the agent's change. Module checksums stay verified while online (`GOSUMDB` is not disabled).
+- **It fails closed.** Any non-zero exit, or truncated output, fails the stage and the run stops before any agent runs. A missing host executor is rejected when the flow is created. On resume or retry it is simply run again (it is treated like `checks`, not like publishing).
+- **Result:** a `check_result` handoff with one fact per command and the output as an artifact, the same shape as the checks stage.
+
+Verified end to end on this host (opt-in test `TestPrepareStageEndToEndOnTheHost`, needs internet): the engine ran a `prepare` stage with `go mod tidy` and `go mod download` against the live module proxy, the module cache was filled under `.mint-cache`, and the same module then built **offline** in the container from that cache alone.
+
+Limits, stated plainly:
+- **Install scripts.** A command that runs install scripts (`npm install`, `pip install`, build scripts) executes that code inside the host container with internet access. Prefer fetch-only commands such as `go mod download`. The executor also refuses environment variables that look like proxies or credentials, so `GOPROXY` cannot be set per command.
+- **Not verified:** the Linux (WSLC) offline stages consuming a module cache that the Windows host populated. The cache is plain files and should be portable, but I have not run it.
+- **Snapshot budget:** a prepare command that writes a very large tree outside `.mint-cache` (for example a huge `vendor/`) can exceed the workspace snapshot budget (100,000 files, 512 MiB); the stage then fails rather than truncating.
 
 ## Order of work
 
 1. **Done.** `runs_on: linux|windows` on a check (default `linux`) with validation: a Windows check needs `execution.host.accept_host_isolation: true` and maintainer-only senders. A Windows check runs through its own broker over the host executor, with a read-only workspace and a per-check scratch directory for caches. It fails closed when no host executor is configured, and a failure feeds the same bounded retry. Opt-in end-to-end test: `MINT_MXC_SMOKE_HOST=<helper> go test -run TestWindowsCheckEndToEndOnTheHost ./internal/flow`.
 2. **Done.** Helper opt-in field `accept_host_isolation`, executor resolves host tools on the trusted PATH and grants them read-only, opt-in smoke test passes with a real `go test`, and the named-pipe probe is recorded above.
-3. Prepare stage: online, deterministic, maintainer-authored commands on WSLC, before the offline implementer.
+3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
 4. Delete cut packages (`journal`, `integration`, `schedule`, `runtime/docker`, `environment`, `hostsandbox`). Fix compile errors.
 5. Slim the flow resume path and config.
 6. Startup sweep for Mint-named WSLC containers.
