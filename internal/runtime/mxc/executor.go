@@ -145,6 +145,8 @@ type request struct {
 	CPUs        uint32            `json:"cpus"`
 	// AcceptHostIsolation is sent only for processcontainer.
 	AcceptHostIsolation bool `json:"accept_host_isolation"`
+	// Online is sent only for a prepare command on processcontainer.
+	Online bool `json:"online"`
 }
 
 type response struct {
@@ -191,6 +193,12 @@ func (e *Executor) Exec(ctx context.Context, in runtime.ExecRequest) (runtime.Ex
 	}
 	if len(in.Command.Files) != 0 {
 		return runtime.ExecResult{}, &Failure{"command files are not supported"}
+	}
+	if in.Online {
+		if e.config.Backend != "processcontainer" || !e.config.AcceptHostIsolation {
+			return runtime.ExecResult{}, &Failure{"online execution needs the host processcontainer with accepted host isolation"}
+		}
+		req.Online = true
 	}
 	if e.config.Backend == "wslc" {
 		env, err := mapWSLCEnvironment(in.Command.Env, req.ReadOnly, req.ReadWrite)

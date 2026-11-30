@@ -18,6 +18,9 @@ type ExecRequest struct {
 	Command core.Command
 	Input   []byte
 	Policy  core.ExecutionPolicy
+	// Online grants internet egress for this one command. Only Mint's own prepare stage sets it, never an agent
+	// tool, and only the host processcontainer can honour it; every other executor refuses.
+	Online bool
 }
 
 type ExecResult struct {

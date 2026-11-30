@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	runtime "github.com/JanDeDobbeleer/mint/internal/runtime"
@@ -40,6 +43,9 @@ func TestMain(m *testing.M) {
 		resp := response{Version: protocolVersion, SDKRevision: sdkRevision, Stage: "result", Stdout: []byte("out"), Stderr: []byte("err"), ExitCode: 7}
 		if strings.Contains(req.Path, "bad-version") {
 			resp.Version = "bad"
+		}
+		if strings.Contains(req.Path, "online-echo") {
+			resp.Stdout, resp.ExitCode = []byte(fmt.Sprintf("online=%v accept=%v", req.Online, req.AcceptHostIsolation)), 0
 		}
 		send := func(resp response) {
 			out, _ := json.Marshal(resp)
@@ -457,4 +463,30 @@ func TestHostToolchainSmoke(t *testing.T) {
 	if entries, _ := os.ReadDir(workspace); len(entries) != 2 {
 		t.Fatalf("workspace changed during a read-only run: %v", entries)
 	}
+}
+
+func TestOnlineExecutionNeedsTheAcceptedHostProcessContainer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	exec := func(e *Executor, online bool) (runtime.ExecResult, error) {
+		return e.Exec(ctx, runtime.ExecRequest{Policy: policy(), Online: online, Command: core.Command{Path: commandPath("online-echo")}})
+	}
+
+	accepted := fixture(t)
+	accepted.config.AcceptHostIsolation = true
+	res, err := exec(accepted, true)
+	require.NoError(t, err)
+	require.Equal(t, "online=true accept=true", res.Output, "the request reaches the helper with the flag set")
+	res, err = exec(accepted, false)
+	require.NoError(t, err)
+	require.Equal(t, "online=false accept=true", res.Output, "ordinary commands stay offline")
+
+	notAccepted := fixture(t)
+	_, err = exec(notAccepted, true)
+	require.ErrorContains(t, err, "online execution needs the host processcontainer")
+
+	wslc := fixture(t)
+	wslc.config.Backend, wslc.config.AcceptHostIsolation = "wslc", true
+	_, err = exec(wslc, true)
+	require.ErrorContains(t, err, "online execution needs the host processcontainer")
 }

@@ -45,6 +45,9 @@ type Options struct {
 	Secrets          []core.Secret
 	Execution        core.ExecutionPolicy
 	FetchBudget      int
+	// Online lets this broker's exec tool run commands with internet egress. Only Mint's prepare stage sets it;
+	// brokers handed to agents never do, and the execution policy itself still requires disabled networking.
+	Online bool
 }
 
 type Broker struct {
@@ -610,6 +613,7 @@ func (b *Broker) exec(ctx context.Context, input execInput) (execResult, error) 
 		Policy: b.options.Execution,
 		Input:  []byte(input.Input),
 		Owner:  b.options.Owner,
+		Online: b.options.Online,
 	})
 	// A failed command can still change files.
 	b.revision++

@@ -122,8 +122,12 @@ func TestOfflineDispatchDoesNotAcceptNetworkOrEnvironmentOverrides(t *testing.T)
 	require.Zero(t, executor.calls)
 	_, err = b.Invoke(context.Background(), core.ToolExec, []byte(`{"command":"go","env":{"GH_TOKEN":"secret"}}`))
 	require.Error(t, err)
+	_, err = b.Invoke(context.Background(), core.ToolExec, []byte(`{"command":"go","online":true}`))
+	require.Error(t, err, "an agent can never ask for internet access")
+	require.Zero(t, executor.calls)
 	result, err := invoke(t, b, core.ToolExec, execInput{Command: "go", Args: []string{"test", "./..."}, Revision: b.Revision()})
 	require.NoError(t, err)
+	require.False(t, executor.request.Online, "an ordinary broker never requests internet access")
 	require.Equal(t, core.NetworkDisabled, executor.request.Policy.Network)
 	require.Empty(t, executor.request.Command.Env)
 	require.Equal(t, "run/stage", executor.request.Owner)
@@ -186,4 +190,22 @@ func TestFinishBindsEvidenceAndFreezesWorkspace(t *testing.T) {
 	require.ErrorIs(t, err, ErrDenied)
 	_, err = b.Finish(binding, "replay", data, handoff.KindImplementation, handoff.NewValidator())
 	require.ErrorIs(t, err, ErrDenied)
+}
+
+func TestOnlineIsOnlyForwardedByABrokerMintMarksOnline(t *testing.T) {
+	executor := &fakeExecutor{}
+	b, err := New(Options{
+		Workspace: t.TempDir(), Owner: "run/prepare", Revision: "base", Online: true,
+		Policy: core.ToolPolicy{
+			Network: core.NetworkDisabled, Workspace: core.WorkspaceReadWrite,
+			Tools: []string{core.ToolExec, core.ToolFinish},
+		},
+		Execution: core.ExecutionPolicy{Network: core.NetworkDisabled}, Executor: executor,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	_, err = invoke(t, b, core.ToolExec, execInput{Command: "go", Args: []string{"mod", "download"}, Revision: b.Revision()})
+	require.NoError(t, err)
+	require.True(t, executor.request.Online)
+	require.Equal(t, core.NetworkDisabled, executor.request.Policy.Network, "the policy itself still forbids networking")
 }
