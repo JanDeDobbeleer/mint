@@ -55,12 +55,7 @@ func TestExampleConfigurationLoadsAndDecodesEveryArea(t *testing.T) {
 	project := cfg.Projects["acme-api"]
 	assert.True(t, project.Staged)
 	assert.Equal(t, "container", project.RunsOn)
-	assert.Equal(t, "merge", project.Integration.Strategy)
-	assert.Equal(t, 10*time.Minute, project.Integration.Interval)
-	assert.Equal(t, "squash", project.Integration.Method)
-	assert.Equal(t, "main", project.Integration.Where.Base)
 	assert.Len(t, project.Checks, 2)
-	assert.Equal(t, "next-branch", cfg.Projects["windows-tool"].Integration.Strategy)
 
 	hook := cfg.Hooks.AfterStage
 	require.NotNil(t, hook)
@@ -70,10 +65,6 @@ func TestExampleConfigurationLoadsAndDecodesEveryArea(t *testing.T) {
 	assert.Equal(t, 5, cfg.Output.Max["comment"])
 	assert.Contains(t, cfg.Output.ProtectedPaths, ".github/workflows")
 
-	merge := cfg.Flows["nightly-next"].Stages["ci"]
-	assert.Equal(t, "checks_green", merge.Wait)
-	assert.True(t, merge.OnFail.Notify)
-	assert.Equal(t, 90*time.Minute, merge.Timeout)
 	verify := cfg.Flows["issue-to-pr"].Stages["verify"].OnFail
 	assert.Equal(t, &OnFail{Retry: "implement", Max: 2}, verify)
 }
@@ -194,37 +185,6 @@ func TestValidationErrorsCarryConfigPaths(t *testing.T) {
 	}
 }
 
-func TestIntegrationStrategyIsExclusiveAndComplete(t *testing.T) {
-	const merge = "      strategy: merge\n      approvers: [me]\n      interval: 10m\n      method: squash\n"
-	tests := []struct{ name, old, replacement, want string }{
-		{"no approvers", "      approvers: [me]\n      interval: 10m", "      interval: 10m", "needs at least one approver"},
-		{"interval too short", "interval: 10m", "interval: 5s", "at least 1m"},
-		{"bad method", "method: squash", "method: fast-forward", "integration.method"},
-		{"merge with a schedule", merge, merge + "      schedule: \"0 5 * * *\"\n      tz: UTC\n", "exactly one strategy"},
-		{"unknown strategy", "strategy: merge", "strategy: queue", "integration.strategy"},
-		{"next-branch without tz", "      tz: Europe/Brussels\n", "", "a time zone is required"},
-		{"next-branch bad tz", "tz: Europe/Brussels\n\ntriggers", "tz: Mars/Olympus\n\ntriggers", "unknown time zone"},
-		{"next-branch bad cron", `schedule: "0 5 * * *"
-      tz: Europe/Brussels
-`, `schedule: "daily"
-      tz: Europe/Brussels
-`, "5-field cron"},
-		{"next-branch with a merge method", "      schedule: \"0 5 * * *\"\n      tz: Europe/Brussels\n\ntriggers", "      schedule: \"0 5 * * *\"\n      tz: Europe/Brussels\n      method: squash\n\ntriggers", "belong to merge"},
-		{"off with settings", merge, "      strategy: off\n      interval: 10m\n", "strategy is off but strategy settings are present"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := parse(t, mutate(t, tt.old, tt.replacement))
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.want)
-		})
-	}
-
-	cfg, err := parse(t, "version: 1\nprojects:\n  a:\n    repo: github.com/o/a\n    integration:\n      strategy: off\n")
-	require.NoError(t, err)
-	assert.Equal(t, "off", cfg.Projects["a"].Integration.Strategy)
-}
-
 func TestFlowGraphRules(t *testing.T) {
 	loop := "version: 1\nagents:\n  a: {adapter: copilot, model: m, prompt: p}\nflows:\n  f:\n    on: {source: github}\n    stages:\n      x: {agent: a, next: y}\n      y: {agent: a, next: x}\n"
 	_, err := parse(t, loop)
@@ -243,7 +203,7 @@ func TestFlowGraphRules(t *testing.T) {
 	require.ErrorContains(t, err, "fallback profiles form a cycle")
 
 	_, err = parse(t, "version: 1\nflows:\n  f:\n    stages:\n      x: {action: checks}\n")
-	require.ErrorContains(t, err, "needs a source or a schedule")
+	require.ErrorContains(t, err, "needs a source")
 }
 
 func TestOptionsDefineTheRegisteredExtensions(t *testing.T) {

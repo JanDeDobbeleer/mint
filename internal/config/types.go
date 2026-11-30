@@ -149,11 +149,10 @@ type Project struct {
 	Senders []Sender      `yaml:"senders"`
 	// Prepare lists operator-authored commands that a `prepare` stage runs online on the host before the offline
 	// stages, for example `go mod download`. They never come from a repository or an agent.
-	Prepare      []Check     `yaml:"prepare"`
-	Checks       []Check     `yaml:"checks"`
-	Integration  Integration `yaml:"integration"`
-	RepositoryID int64       `yaml:"repository_id"`
-	Staged       bool        `yaml:"staged"`
+	Prepare      []Check `yaml:"prepare"`
+	Checks       []Check `yaml:"checks"`
+	RepositoryID int64   `yaml:"repository_id"`
+	Staged       bool    `yaml:"staged"`
 }
 
 // Sender maps a verified identity to a trust tier.
@@ -176,25 +175,6 @@ type Check struct {
 	Command []string `yaml:"command"`
 }
 
-// Integration is the per-project merge strategy. It is the only way Mint merges anything.
-type Integration struct {
-	Where     Where         `yaml:"where"`
-	Strategy  string        `yaml:"strategy"`
-	Method    string        `yaml:"method"`
-	Schedule  string        `yaml:"schedule"`
-	TZ        string        `yaml:"tz"`
-	Approvers []string      `yaml:"approvers"`
-	Interval  time.Duration `yaml:"interval"`
-}
-
-// Where filters the pull requests an integration strategy collects.
-type Where struct {
-	Base        string `yaml:"base"`
-	NotLabeled  string `yaml:"not_labeled"`
-	Draft       bool   `yaml:"draft"`
-	ChecksGreen bool   `yaml:"checks_green"`
-}
-
 // Trigger routes an event to a project.
 type Trigger struct {
 	Source  string `yaml:"source"`
@@ -211,16 +191,14 @@ type Flow struct {
 	On     FlowTrigger      `yaml:"on"`
 }
 
-// FlowTrigger says which event starts or resumes a Run of the flow.
+// FlowTrigger says which event starts a run of the flow. A GitHub flow is started by a label, which Mint consumes
+// when it claims the run.
 type FlowTrigger struct {
-	Source   string   `yaml:"source"`
-	Kind     string   `yaml:"kind"`
-	Label    string   `yaml:"label"`
-	State    string   `yaml:"state"`
-	Run      string   `yaml:"run"`
-	Schedule string   `yaml:"schedule"`
-	TZ       string   `yaml:"tz"`
-	From     []string `yaml:"from"`
+	Source string   `yaml:"source"`
+	Kind   string   `yaml:"kind"`
+	Label  string   `yaml:"label"`
+	State  string   `yaml:"state"`
+	From   []string `yaml:"from"`
 }
 
 // Stage is one node: exactly one of Agent, Action or Wait.

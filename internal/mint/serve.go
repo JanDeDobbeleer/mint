@@ -2,9 +2,6 @@ package mint
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,12 +19,9 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/daemon"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
-	"github.com/JanDeDobbeleer/mint/internal/integration"
-	"github.com/JanDeDobbeleer/mint/internal/journal"
 	"github.com/JanDeDobbeleer/mint/internal/runtime/mxc"
 	"github.com/JanDeDobbeleer/mint/internal/secretfilter"
 	"github.com/JanDeDobbeleer/mint/internal/source"
-	"github.com/JanDeDobbeleer/mint/internal/state"
 	"github.com/JanDeDobbeleer/mint/internal/vault"
 )
 
@@ -35,7 +29,6 @@ const serveHelp = `mint serve runs authenticated split-plane workflows without D
 
 Usage:
   mint serve --config PATH [--copilot PATH] [--once] [--password-stdin]
-  mint status --config PATH [--password-stdin]
 
 The App key and provider credentials stay in Mint/controller storage.
 Online readers never execute; workspace commands always use certified offline MXC.
@@ -66,7 +59,7 @@ func parseServeOptions(args []string) (serveOptions, error) {
 	return options, nil
 }
 
-func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Reader, stdout, stderr io.Writer) (returned error) {
+func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (returned error) {
 	for _, argument := range args {
 		if argument == "--help" || argument == "-h" {
 			_, err := io.WriteString(stdout, serveHelp)
@@ -95,8 +88,6 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	if cfg.GitHubApp == nil {
 		return errors.New("daemon operation requires enrolled GitHub App identifiers")
 	}
-	digest := sha256.Sum256(data)
-	configDigest := hex.EncodeToString(digest[:])
 	var password vault.Prompter = passwordPrompter{terminalPrompter{stdin: stdin, stderr: stderr}}
 	if options.passwordStdin {
 		source := vault.NewStdinPrompter(stdin)
@@ -113,21 +104,11 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		return errors.New("daemon requires an enrolled App private key")
 	}
 	defer key.Destroy()
-	signing, err := store.StateSigningKey()
-	if err != nil {
-		return err
-	}
-	defer signing.Destroy()
 	cacheKey, err := store.DeriveKey(githubapi.CacheKeyInfo, 32)
 	if err != nil {
 		return err
 	}
 	defer cacheKey.Destroy()
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return errors.New("cannot allocate daemon lease owner")
-	}
-	owner := hex.EncodeToString(nonce[:])
 	bindings := make(map[string]daemon.ProjectBinding)
 	providers := make(map[string]source.Source)
 	for name, project := range cfg.Projects {
@@ -140,49 +121,17 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 			defer cancel()
 			returned = errors.Join(returned, client.Close(cleanup))
 		}()
-		principal, err := client.app.Principal(ctx)
-		if err != nil {
-			return err
-		}
 		github, err := source.NewGitHub(client.client, project.Repo, project.RepositoryID)
 		if err != nil {
 			return err
 		}
-		log, err := journal.New(client.client, strings.TrimPrefix(project.Repo, "github.com/"),
-			state.Author{UserID: principal.UserID, AppID: principal.AppID}, signing, owner)
-		if err != nil {
-			return err
-		}
-		defer log.Close()
-		ids, err := client.app.ApproverIDs(ctx, project.Integration.Approvers)
-		if err != nil {
-			return err
-		}
-		gate, err := integration.New(client.client, project, ids)
-		if err != nil {
-			return err
-		}
-		bindings[name] = daemon.ProjectBinding{Source: github, Journal: log, API: client.client, Integration: gate,
+		bindings[name] = daemon.ProjectBinding{Source: github, API: client.client,
 			FetchCredentials: []broker.FetchCredential{{Host: "api.github.com",
 				PathPrefix: "/repos/" + strings.TrimPrefix(project.Repo, "github.com/"), Read: client.Fetch}}}
 		providers[name] = github
 	}
-	if statusOnly {
-		records := make(map[string][]journal.Record)
-		for project, binding := range bindings {
-			list, err := binding.Journal.List(ctx, configDigest)
-			if err != nil {
-				return fmt.Errorf("read project %s signed journals: %w", project, err)
-			}
-			for index := range list {
-				list[index].Checkpoint = nil
-			}
-			records[project] = list
-		}
-		return json.NewEncoder(stdout).Encode(records)
-	}
 	runner := localAgentRunner{runtimePath: options.copilot, credentials: make(map[string]core.Secret)}
-	secrets := []core.Secret{key, signing, cacheKey}
+	secrets := []core.Secret{key, cacheKey}
 	for name := range cfg.Flows {
 		agents, err := flow.AgentNames(cfg, name)
 		if err != nil {
@@ -230,8 +179,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	}
 	worker, err := daemon.NewWorkflows(daemon.WorkflowOptions{
 		Config: cfg, Runner: runner, Executor: executor, HostExecutor: hostExecutor, Bindings: bindings,
-		Signing: signing, ConfigDigest: configDigest, StateDirectory: stateRoot,
-		Owner: owner, Secrets: secrets, DeniedPaths: denied,
+		StateDirectory: stateRoot, Secrets: secrets, DeniedPaths: denied,
 	})
 	if err != nil {
 		return err
@@ -261,50 +209,7 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		return nil
 	}
 	var reporting sync.Mutex
-	var integrationMu sync.Mutex
-	lastIntegration := make(map[string]time.Time)
-	var initial []daemon.Job
-	for project, binding := range bindings {
-		records, err := binding.Journal.List(ctx, configDigest)
-		if err != nil {
-			return err
-		}
-		for _, record := range records {
-			if record.State.Stage == "done" || record.State.Flow == "integration" {
-				continue
-			}
-			if _, exists := cfg.Flows[record.State.Flow]; !exists {
-				return errors.New("durable run refers to an unavailable configured flow")
-			}
-			job, err := recoveryJob(project, record)
-			if err != nil {
-				return err
-			}
-			initial = append(initial, job)
-		}
-	}
-	supervisor, err := daemon.New(daemon.Options{Config: cfg, Worker: worker, Sources: providers, Initial: initial,
-		Reconcile: func(ctx context.Context, project string) error {
-			settings := cfg.Projects[project].Integration
-			binding := bindings[project]
-			switch settings.Strategy {
-			case "merge":
-				integrationMu.Lock()
-				last := lastIntegration[project]
-				if time.Since(last) < settings.Interval {
-					integrationMu.Unlock()
-					return nil
-				}
-				lastIntegration[project] = time.Now()
-				integrationMu.Unlock()
-				return binding.Integration.Sweep(ctx)
-			case "next-branch":
-				_, err := binding.Integration.Next(ctx, binding.Journal, configDigest, time.Now())
-				return err
-			default:
-				return nil
-			}
-		},
+	supervisor, err := daemon.New(daemon.Options{Config: cfg, Worker: worker, Sources: providers,
 		Report: func(project string, err error) {
 			reporting.Lock()
 			defer reporting.Unlock()
@@ -314,22 +219,4 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		return err
 	}
 	return supervisor.Run(ctx)
-}
-
-func recoveryJob(project string, record journal.Record) (daemon.Job, error) {
-	key := project + ":" + record.State.Flow + ":" + record.State.Issue
-	eventSource := "github"
-	if record.State.Issue == "0" {
-		eventSource = "cron"
-		key = project + ":" + record.State.Flow + ":" + record.State.Run
-		if record.State.ScheduledAt != "" {
-			key = project + ":" + record.State.Flow + ":" + record.State.ScheduledAt
-			if journal.RunKey(key) != record.State.Run {
-				return daemon.Job{}, errors.New("scheduled run trigger does not match its signed claim")
-			}
-		}
-	}
-	return daemon.Job{Key: key, Run: record.State.Run, Project: project, Flow: record.State.Flow,
-		Event: core.Event{ID: "reconcile:" + record.State.Run, Source: eventSource, Verified: true,
-			Thread: core.ThreadRef{Source: eventSource, Key: record.State.Issue}}}, nil
 }

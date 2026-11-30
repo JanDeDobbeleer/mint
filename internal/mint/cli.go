@@ -12,7 +12,7 @@ Usage:
   mint creds add|list|rm [NAME]
   mint app enroll [OPTIONS]
   mint run [OPTIONS]
-  mint serve|status [OPTIONS]
+  mint serve [OPTIONS]
   mint validate [--config PATH]
 
 Credentials: 'mint creds --help' manages named credentials in the encrypted vault.
@@ -32,8 +32,8 @@ func Run(ctx context.Context, args []string, _ string, stdin io.Reader, stdout, 
 		return runFlow(ctx, args[1:], stdin, stdout, stderr)
 	case "app":
 		return runApp(args[1:], stdin, stdout, stderr)
-	case "serve", "status":
-		return runServe(ctx, args[1:], args[0] == "status", stdin, stdout, stderr)
+	case "serve":
+		return runServe(ctx, args[1:], stdin, stdout, stderr)
 	case "validate":
 		return runValidate(args[1:], stdout)
 	case "help", "-h", "--help":

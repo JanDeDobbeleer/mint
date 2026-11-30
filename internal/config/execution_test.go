@@ -143,3 +143,13 @@ func TestPrepareCommandsRunOnlineOnlyWhenAcceptedAndMaintainerGated(t *testing.T
 		})
 	}
 }
+
+func TestAGitHubFlowNeedsATriggerLabelBecauseItIsTheRunClaim(t *testing.T) {
+	base := daemonExample(t)
+	const labelled = "    on: { source: github, kind: issue, label: mint-local }\n"
+	require.Contains(t, base, labelled)
+	_, err := Parse([]byte(strings.Replace(base, labelled, "    on: { source: github, kind: issue }\n", 1)), "mint.yaml", Options{Daemon: true})
+	require.ErrorContains(t, err, "needs a trigger label")
+	_, err = Parse([]byte(strings.Replace(base, labelled, "    on: { kind: issue, label: mint-local }\n", 1)), "mint.yaml", Options{Daemon: true})
+	require.ErrorContains(t, err, "needs a source")
+}

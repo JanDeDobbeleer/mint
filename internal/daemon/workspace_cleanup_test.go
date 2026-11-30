@@ -6,21 +6,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/stretchr/testify/require"
 
-	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
-	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
-	"github.com/JanDeDobbeleer/mint/internal/journal"
 	rt "github.com/JanDeDobbeleer/mint/internal/runtime"
 	"github.com/JanDeDobbeleer/mint/internal/source"
-	"github.com/JanDeDobbeleer/mint/internal/state"
 )
 
 func TestStageFilesReportsCleanupFailure(t *testing.T) {
@@ -65,54 +60,31 @@ func TestWorkflowRetainsResourcesWhenExecutorShutdownIsUnverified(t *testing.T) 
 
 func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "mint.example.yaml"))
-	require.NoError(t, err)
-	cfg, err := config.Parse(data, "mint.yaml", config.Options{Daemon: true})
-	require.NoError(t, err)
+	h := newHarness(t)
 	if runtimeFailure {
-		graph := cfg.Flows["issue-to-pr"]
+		graph := h.cfg.Flows["issue-to-pr"]
 		stage := graph.Stages["analyze"]
 		stage.Agent = "coder"
 		graph.Stages["analyze"] = stage
-		cfg.Flows["issue-to-pr"] = graph
+		h.cfg.Flows["issue-to-pr"] = graph
 	}
-	api := githubtest.New(t)
-	reader, err := source.NewGitHub(api, "acme/mint", 1)
-	require.NoError(t, err)
-	key := core.NewSecretString("cleanup-test-signing-key")
-	defer key.Destroy()
-	log, err := journal.New(api, "acme/mint", state.Author{UserID: 42, AppID: 99}, key, "owner")
-	require.NoError(t, err)
-	defer log.Close()
-	snapshot, err := reader.DefaultSnapshot(t.Context())
-	require.NoError(t, err)
-	digest := strings.Repeat("c", 64)
-	trigger := scheduledJob("example", "issue-to-pr", "2026-01-01T00:00:00Z")
-	_, err = log.ClaimScheduled(t.Context(), trigger.Run, snapshot.Head, trigger.Flow, digest, trigger.Event.Body)
-	require.NoError(t, err)
 	var workspace string
-	controllerRoot := t.TempDir()
 	var executor rt.Executor = &offlineExecutor{}
 	if runtimeFailure {
 		executor = uncertainExecutor{}
 	}
-	worker := Workflows{options: WorkflowOptions{
-		Bindings: map[string]ProjectBinding{"example": {Source: reader, Journal: log, API: api}},
-		Config:   cfg, ConfigDigest: digest, Owner: "owner", Signing: key, StateDirectory: controllerRoot,
-		Executor: executor,
-		Runner: workflowRunner(func(ctx context.Context, request flow.AgentRequest) (*a2a.Message, error) {
-			workspace = request.Broker.Workspace()
-			if runtimeFailure {
-				body, err := json.Marshal(map[string]any{"command": "go", "directory": ".", "revision": request.Broker.Revision()})
-				require.NoError(t, err)
-				_, err = request.Broker.Invoke(ctx, core.ToolExec, body)
-				require.Error(t, err)
-				return nil, errors.New("agent received failed execution")
-			}
-			return nil, core.ErrUnverifiedShutdown
-		}),
-	}}
-	status, err := worker.Run(t.Context(), trigger)
+	worker := h.workflows(executor, workflowRunner(func(ctx context.Context, request flow.AgentRequest) (*a2a.Message, error) {
+		workspace = request.Broker.Workspace()
+		if runtimeFailure {
+			body, err := json.Marshal(map[string]any{"command": "go", "directory": ".", "revision": request.Broker.Revision()})
+			require.NoError(t, err)
+			_, err = request.Broker.Invoke(ctx, core.ToolExec, body)
+			require.Error(t, err)
+			return nil, errors.New("agent received failed execution")
+		}
+		return nil, core.ErrUnverifiedShutdown
+	}))
+	status, err := worker.Run(t.Context(), h.job())
 	t.Cleanup(func() {
 		if workspace != "" {
 			require.NoError(t, os.RemoveAll(workspace))
@@ -123,10 +95,11 @@ func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 	require.NotEmpty(t, workspace)
 	require.DirExists(t, workspace)
 	require.ErrorContains(t, err, workspace)
-	entries, err := os.ReadDir(controllerRoot)
+	entries, err := os.ReadDir(worker.options.StateDirectory)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
-	require.DirExists(t, filepath.Join(controllerRoot, entries[0].Name()))
+	require.DirExists(t, filepath.Join(worker.options.StateDirectory, entries[0].Name()))
+	require.Contains(t, h.comment(1), "with an error", "an unverified shutdown is reported on the thread")
 }
 
 type uncertainExecutor struct{}

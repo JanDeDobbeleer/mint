@@ -9,57 +9,31 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
+	"github.com/JanDeDobbeleer/mint/internal/flow"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
-	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
-	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/source"
+	"github.com/a2aproject/a2a-go/v2/a2a"
 )
 
-func TestCredentialCleanupFailureStopsSourceRetry(t *testing.T) {
-	api := githubtest.New(t)
-	api.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
-		return nil, errors.Join(core.ErrRateLimited{RetryAfter: time.Second}, githubapi.CredentialCleanupError{}), true
-	})
-	reader, err := source.NewGitHub(api, "acme/mint", 1)
-	require.NoError(t, err)
-	worker := Workflows{options: WorkflowOptions{Bindings: map[string]ProjectBinding{"example": {Source: reader}}}}
-	job := Job{Project: "example", Event: core.Event{Source: "github", Verified: true,
-		Thread: core.ThreadRef{Source: "github", Key: "3"}}}
-	state, err := worker.Run(t.Context(), job)
-	require.Error(t, err)
-	require.Equal(t, "attention", state)
+func unusedRunner() workflowRunner {
+	return func(context.Context, flow.AgentRequest) (*a2a.Message, error) { return nil, errors.New("must not run") }
 }
 
-func TestSourceRetryRequiresTransientFailure(t *testing.T) {
-	for _, tc := range []struct {
-		err   error
-		name  string
-		state string
-	}{
-		{err: githubapi.APIError{Status: 503}, name: "unavailable", state: "retry"},
-		{err: journal.ErrLease, name: "lease race", state: "retry"},
-		{err: errors.New("invalid source"), name: "invalid", state: "attention"},
-		{err: errors.Join(journal.ErrCommitted, core.ErrRateLimited{RetryAfter: time.Second}), name: "ambiguous write", state: "attention"},
-		{err: errors.Join(journal.ErrConflict, core.ErrRateLimited{RetryAfter: time.Second}), name: "conflicting history", state: "attention"},
-		{err: errors.Join(journal.ErrLease, githubapi.CredentialCleanupError{}), name: "lease and cleanup failure", state: "attention"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.state, recoveryFailureState(tc.err))
-		})
-	}
+func TestCredentialCleanupFailureStopsSourceRetry(t *testing.T) {
+	h := newHarness(t)
+	h.git.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
+		return nil, errors.Join(core.ErrRateLimited{RetryAfter: time.Second}, githubapi.CredentialCleanupError{}), true
+	})
+	state, err := h.workflows(&offlineExecutor{}, unusedRunner()).Run(t.Context(), h.job())
+	require.Error(t, err)
+	require.Equal(t, "attention", state, "a rate limit that also failed credential cleanup is never retried automatically")
 }
 
 func TestInvalidSourceThreadRequiresAttention(t *testing.T) {
-	api := githubtest.New(t)
-	api.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
-		return githubtest.JSON(200, map[string]any{"number": 4}), nil, true
+	h := newHarness(t)
+	h.git.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
+		return githubtestJSON(map[string]any{"number": 4}), nil, true
 	})
-	reader, err := source.NewGitHub(api, "acme/mint", 1)
-	require.NoError(t, err)
-	worker := Workflows{options: WorkflowOptions{Bindings: map[string]ProjectBinding{"example": {Source: reader}}}}
-	job := Job{Project: "example", Event: core.Event{Source: "github", Verified: true,
-		Thread: core.ThreadRef{Source: "github", Key: "3"}}}
-	result, err := worker.Run(t.Context(), job)
+	result, err := h.workflows(&offlineExecutor{}, unusedRunner()).Run(t.Context(), h.job())
 	require.ErrorContains(t, err, "identity does not match")
 	require.Equal(t, "attention", result)
 }

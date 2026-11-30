@@ -176,19 +176,3 @@ func TestHoldCancelsActiveWorkWithoutAutomaticallyResumingIt(t *testing.T) {
 		t.Fatal("supervisor failed to shut down")
 	}
 }
-
-func TestRecoveryQueueRejectsInvalidOrOversizedSeeds(t *testing.T) {
-	options := Options{Config: routingConfig(), Worker: workerFunc(func(context.Context, Job) (string, error) {
-		return "done", nil
-	}), Sources: map[string]source.Source{"project": &oneBatch{}}}
-	for _, initial := range [][]Job{
-		make([]Job, pendingBudget+1),
-		{{Key: "key", Project: "unknown", Flow: "flow", Event: routingEvent("3")}},
-		{{Key: "key", Project: "project", Flow: "unknown", Event: routingEvent("3")}},
-	} {
-		options.Initial = initial
-		if _, err := New(options); err == nil {
-			t.Fatal("unsafe recovery queue was accepted")
-		}
-	}
-}

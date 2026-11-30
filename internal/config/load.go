@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JanDeDobbeleer/mint/internal/schedule"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -475,51 +474,9 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 				p.add(pp+".runs_on", "prepare commands always run on the host; remove runs_on")
 			}
 		}
-		c.validateIntegration(p, path+".integration", pr.Integration)
 		if pr.Output != nil {
 			validateOutput(p, path+".output", *pr.Output)
 		}
-	}
-}
-
-func (c *Config) validateIntegration(p *problems, path string, in Integration) {
-	switch in.Strategy {
-	case "", "off":
-		if in.Interval != 0 || in.Schedule != "" || in.Method != "" || len(in.Approvers) != 0 {
-			p.add(path, "strategy is off but strategy settings are present; set strategy to merge or next-branch")
-		}
-		return
-	case "merge":
-		if in.Interval < time.Minute {
-			p.add(path+".interval", "must be at least 1m")
-		}
-		if in.Schedule != "" || in.TZ != "" {
-			p.add(path, "schedule and tz belong to next-branch; a project has exactly one strategy")
-		}
-		if !slices.Contains([]string{"merge", "squash", "rebase"}, in.Method) {
-			p.add(path+".method", "must be merge, squash or rebase")
-		}
-	case "next-branch":
-		if in.Schedule == "" || len(strings.Fields(in.Schedule)) != 5 {
-			p.add(path+".schedule", "must be a 5-field cron expression")
-		}
-		if in.TZ == "" {
-			p.add(path+".tz", "a time zone is required")
-		} else if _, err := time.LoadLocation(in.TZ); err != nil {
-			p.add(path+".tz", "unknown time zone")
-		}
-		if _, err := schedule.Parse(in.Schedule, in.TZ); err != nil {
-			p.add(path+".schedule", "invalid cron expression or time zone")
-		}
-		if in.Interval != 0 || in.Method != "" {
-			p.add(path, "interval and method belong to merge; next-branch always merges the next branch with a merge commit")
-		}
-	default:
-		p.add(path+".strategy", "must be merge, next-branch or off")
-		return
-	}
-	if len(in.Approvers) == 0 || slices.Contains(in.Approvers, "") {
-		p.add(path+".approvers", "an enabled strategy needs at least one approver (native review approvals count)")
 	}
 }
 
@@ -576,20 +533,11 @@ func (c *Config) validateFlows(p *problems) {
 		f := c.Flows[name]
 		path := "flows." + name
 		nameOK(p, path, name)
-		if f.On.Schedule == "" && f.On.Source == "" {
-			p.add(path+".on", "a flow needs a source or a schedule")
+		if f.On.Source == "" {
+			p.add(path+".on", "a flow needs a source")
 		}
-		if f.On.Schedule != "" && len(strings.Fields(f.On.Schedule)) != 5 {
-			p.add(path+".on.schedule", "must be a 5-field cron expression")
-		}
-		if f.On.Schedule != "" {
-			zone := f.On.TZ
-			if zone == "" {
-				zone = "UTC"
-			}
-			if _, err := schedule.Parse(f.On.Schedule, zone); err != nil {
-				p.add(path+".on.schedule", "invalid cron expression or time zone")
-			}
+		if c.Version == DaemonVersion && f.On.Source == "github" && f.On.Label == "" {
+			p.add(path+".on.label", "a GitHub flow needs a trigger label: Mint consumes it when it claims a run, and re-applying it starts a new run")
 		}
 		if len(f.Stages) == 0 {
 			p.add(path+".stages", "a flow needs at least one stage")

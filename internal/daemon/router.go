@@ -52,7 +52,7 @@ func Route(cfg *config.Config, project string, event core.Event) ([]Job, error) 
 	var jobs []Job
 	for _, name := range names {
 		on := cfg.Flows[name].On
-		if on.Schedule != "" || on.Source != event.Source || (on.Kind != "" && on.Kind != event.Kind) ||
+		if on.Source != event.Source || (on.Kind != "" && on.Kind != event.Kind) ||
 			(on.Label != "" && !slices.Contains(labels, on.Label)) ||
 			(on.State != "" && on.State != event.Attrs["state"]) ||
 			(len(on.From) != 0 && !slices.Contains(on.From, event.Sender.ID) && !slices.Contains(on.From, "github:"+event.Sender.ID)) {

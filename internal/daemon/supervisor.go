@@ -35,9 +35,7 @@ type Options struct {
 	Worker    Worker
 	Config    *config.Config
 	Sources   map[string]source.Source
-	Reconcile func(context.Context, string) error
 	Report    func(string, error)
-	Initial   []Job
 	PollEvery time.Duration
 }
 
@@ -71,17 +69,6 @@ func New(options Options) (*Supervisor, error) {
 	for project, provider := range options.Sources {
 		if _, exists := options.Config.Projects[project]; !exists || provider == nil {
 			return nil, errors.New("daemon source has an unknown project")
-		}
-		if len(options.Initial) > pendingBudget {
-			return nil, errors.New("daemon initial-job budget exhausted")
-		}
-		for _, job := range options.Initial {
-			if _, exists := options.Config.Projects[job.Project]; !exists {
-				return nil, errors.New("daemon recovery job has an unknown project")
-			}
-			if _, exists := options.Config.Flows[job.Flow]; !exists || job.Key == "" || !job.Event.Verified {
-				return nil, errors.New("daemon recovery job has an invalid flow or provenance")
-			}
 		}
 	}
 	if options.PollEvery == 0 {
@@ -193,8 +180,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		group.Go(func() { s.poll(ctx, project, provider) })
 	}
 	done := make(chan completion, 256)
-	reconciled := make(chan string, len(s.options.Sources))
-	reconciling := make(map[string]bool)
 	var fatal error
 	active := make(map[string]Job)
 	cancellations := make(map[string]context.CancelFunc)
@@ -217,31 +202,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		pending = append(pending, job)
 		s.set(job, "queued")
 		return nil
-	}
-	for _, job := range s.options.Initial {
-		if err := enqueue(job); err != nil {
-			cancel()
-			group.Wait()
-			return err
-		}
-	}
-	lastTick := time.Now().Add(-time.Minute)
-	scheduled, err := scheduledJobs(s.options.Config, lastTick, time.Now())
-	if err != nil {
-		cancel()
-		group.Wait()
-		return err
-	}
-	for _, job := range scheduled {
-		if err := enqueue(job); err != nil {
-			cancel()
-			group.Wait()
-			return err
-		}
-	}
-	lastTick = time.Now()
-	for _, job := range pending {
-		s.set(job, "queued")
 	}
 	ticker := time.NewTicker(s.options.PollEvery)
 	defer ticker.Stop()
@@ -360,31 +320,27 @@ func (s *Supervisor) Run(ctx context.Context) error {
 				delete(retryAt, finished.job.Key)
 				delete(retryDelay, finished.job.Key)
 			}
-			if finished.state == "input_required" || finished.state == "retry" {
-				if finished.state == "retry" {
-					pending = slices.DeleteFunc(pending, func(job Job) bool {
-						if job.Key != finished.job.Key {
-							return false
-						}
-						if job.Run == "" {
-							job.Run = finished.job.Run
-						}
-						finished.job = job
-						return true
-					})
-					delay := s.options.PollEvery
-					if previous := retryDelay[finished.job.Key]; previous > 0 {
-						delay = min(previous, 15*time.Minute) * 2
+			if finished.state == "retry" {
+				pending = slices.DeleteFunc(pending, func(job Job) bool {
+					if job.Key != finished.job.Key {
+						return false
 					}
-					delay = min(delay, 30*time.Minute)
-					if requested, ok := core.RetryDelay(finished.err); ok {
-						delay = max(delay, requested)
+					if job.Run == "" {
+						job.Run = finished.job.Run
 					}
-					retryDelay[finished.job.Key] = min(delay, 30*time.Minute)
-					retryAt[finished.job.Key] = time.Now().Add(delay)
-				} else if slices.ContainsFunc(pending, func(job Job) bool { return job.Key == finished.job.Key }) {
-					continue
+					finished.job = job
+					return true
+				})
+				delay := s.options.PollEvery
+				if previous := retryDelay[finished.job.Key]; previous > 0 {
+					delay = min(previous, 15*time.Minute) * 2
 				}
+				delay = min(delay, 30*time.Minute)
+				if requested, ok := core.RetryDelay(finished.err); ok {
+					delay = max(delay, requested)
+				}
+				retryDelay[finished.job.Key] = min(delay, 30*time.Minute)
+				retryAt[finished.job.Key] = time.Now().Add(delay)
 				if len(pending)+len(parked) >= pendingBudget {
 					fatal = errors.New("daemon parked-job budget exhausted")
 					cancel()
@@ -394,20 +350,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			}
 		case <-ticker.C:
 			now := time.Now()
-			scheduled, err := scheduledJobs(s.options.Config, lastTick, now)
-			if err != nil {
-				fatal = err
-				cancel()
-				continue
-			}
-			for _, job := range scheduled {
-				if err := enqueue(job); err != nil {
-					fatal = err
-					cancel()
-					break
-				}
-			}
-			lastTick = now
 			for key, job := range parked {
 				if retryAt[key].After(now) {
 					continue
@@ -420,20 +362,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 					break
 				}
 			}
-			if s.options.Reconcile != nil {
-				for project := range s.options.Sources {
-					if reconciling[project] {
-						continue
-					}
-					reconciling[project] = true
-					group.Go(func() {
-						s.report(project, s.options.Reconcile(ctx, project))
-						reconciled <- project
-					})
-				}
-			}
-		case project := <-reconciled:
-			delete(reconciling, project)
 		}
 	}
 }

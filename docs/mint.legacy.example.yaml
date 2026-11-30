@@ -86,22 +86,11 @@ projects:
     checks:
       - { name: test, command: [go, test, ./...] }
       - { name: vet, command: [go, vet, ./...] }
-    integration:
-      strategy: merge
-      approvers: [me]
-      interval: 10m
-      method: squash
-      where: { draft: false, base: main, not_labeled: hold, checks_green: true }
   windows-tool:
     repo: github.com/me/windows-tool
     runs_on: windows-sandbox
     senders:
       - { match: "github:me", trust: maintainer }
-    integration:
-      strategy: next-branch
-      approvers: [me]
-      schedule: "0 5 * * *"
-      tz: Europe/Brussels
 
 triggers:
   - { source: github, kind: issue, label: mint, project: auto }
@@ -120,7 +109,7 @@ flows:
         next: publish
       publish: { action: github.open-pr }
   pr-feedback:
-    on: { source: github, kind: pr_review, state: changes_requested, from: [me], run: existing }
+    on: { source: github, kind: pr_review, state: changes_requested, from: [me] }
     stages:
       fix: { agent: fixer, next: verify }
       verify:
@@ -129,11 +118,3 @@ flows:
         next: push
       push: { action: git.push, next: rerequest }
       rerequest: { action: github.request-review, with: { from: me } }
-  nightly-next:
-    on: { schedule: "0 5 * * *", tz: Europe/Brussels }
-    stages:
-      collect: { action: github.collect-prs, next: build }
-      build: { action: git.integrate, with: { branch: next, from: main, on_conflict: skip-and-comment }, next: pr }
-      pr: { action: github.open-pr, with: { head: next, base: main }, next: ci }
-      ci: { wait: checks_green, timeout: 90m, on_fail: notify, next: merge }
-      merge: { action: github.merge, with: { method: merge, recheck_heads: "true" } }
