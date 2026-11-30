@@ -30,7 +30,6 @@ const maxStages = 128
 const maxRunArtifacts = 16 << 20
 
 var ErrInputRequired = errors.New("offline flow needs approved dependencies or additional operator input")
-var ErrRetry = errors.New("durable flow requires a retry")
 
 func AgentNames(cfg *config.Config, flowName string) ([]string, error) {
 	graph, exists := cfg.Flows[flowName]
@@ -96,23 +95,12 @@ type Actions interface {
 	Run(context.Context, ActionRequest) (ActionResult, error)
 }
 
-type RecoverableActions interface {
-	Actions
-	Recover(context.Context, ActionRequest) error
-}
-
-type Waiter interface {
-	Preflight(context.Context, ActionRequest) error
-	Ready(context.Context, ActionRequest) (bool, error)
-}
-
 type Options struct {
 	Config           *config.Config
 	Runner           AgentRunner
 	Executor         rt.Executor
 	HostExecutor     rt.Executor // runs `runs_on: windows` checks on the host; nil when none is configured
 	Actions          Actions
-	Waiter           Waiter
 	Checkpoint       func(*Result) error
 	Resume           *Checkpoint
 	Run              string
@@ -122,11 +110,9 @@ type Options struct {
 	Workspace        string
 	StateDirectory   string
 	Prompt           string
-	Feedback         string
 	DeniedPaths      []string
 	Secrets          []core.Secret
 	FetchCredentials []broker.FetchCredential
-	Durable          bool
 }
 
 type Step struct {
@@ -138,23 +124,19 @@ type Step struct {
 }
 
 type Result struct {
-	AgentSession string               `json:"agentSession,omitempty"`
-	WaitSince    map[string]time.Time `json:"waitSince,omitempty"`
-	RetryAt      *time.Time           `json:"retryAt,omitempty"`
-	Task         *a2a.Task            `json:"task"`
-	Attempts     map[string]int       `json:"attempts"`
-	Retries      map[string]int       `json:"retries"`
-	Run          string               `json:"run"`
-	Workspace    string               `json:"workspace"`
-	Stage        string               `json:"stage"`
-	RetryStage   string               `json:"retryStage,omitempty"`
-	Project      string               `json:"project"`
-	Flow         string               `json:"flow"`
-	Prompt       string               `json:"prompt"`
-	Steps        []Step               `json:"steps"`
-	DeniedPaths  []string             `json:"deniedPaths"`
-	Sequence     uint64               `json:"sequence"`
-	RetryCount   int                  `json:"retryCount,omitempty"`
+	AgentSession string         `json:"agentSession,omitempty"`
+	Task         *a2a.Task      `json:"task"`
+	Attempts     map[string]int `json:"attempts"`
+	Retries      map[string]int `json:"retries"`
+	Run          string         `json:"run"`
+	Workspace    string         `json:"workspace"`
+	Stage        string         `json:"stage"`
+	Project      string         `json:"project"`
+	Flow         string         `json:"flow"`
+	Prompt       string         `json:"prompt"`
+	Steps        []Step         `json:"steps"`
+	DeniedPaths  []string       `json:"deniedPaths"`
+	Sequence     uint64         `json:"sequence"`
 }
 
 type Engine struct {
@@ -180,8 +162,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			return nil, errors.New("flow run identity must be 32 lowercase hexadecimal characters")
 		}
 	}
-	if secretfilter.Redact(options.Prompt, options.Secrets) != options.Prompt ||
-		len(options.Feedback) > 1<<20 || secretfilter.Redact(options.Feedback, options.Secrets) != options.Feedback {
+	if secretfilter.Redact(options.Prompt, options.Secrets) != options.Prompt {
 		return nil, errors.New("operator task contains a protected credential")
 	}
 	if options.Resume != nil {
@@ -297,25 +278,12 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			}
 		case stage.Action != "":
 			if options.Resume != nil {
-				recoverable, ok := options.Actions.(RecoverableActions)
-				if !ok {
-					return nil, errors.New("local resume does not replay trusted publishing actions")
-				}
-				if err := recoverable.Recover(ctx, engine.actionRequest(stage)); err != nil {
-					return nil, err
-				}
+				return nil, errors.New("local resume does not replay trusted publishing actions")
 			}
 			if options.Actions == nil {
 				return nil, errors.New("flow has an action without a configured trusted handler")
 			}
 			if err := options.Actions.Preflight(ctx, engine.actionRequest(stage)); err != nil {
-				return nil, err
-			}
-		case stage.Wait != "":
-			if options.Waiter == nil {
-				return nil, errors.New("flow has a wait stage without a trusted condition handler")
-			}
-			if err := options.Waiter.Preflight(ctx, engine.actionRequest(stage)); err != nil {
 				return nil, err
 			}
 		default:
@@ -330,10 +298,6 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			checkpoint.Result.Flow != options.Flow || string(checkpoint.Result.Task.ID) != checkpoint.Result.Run ||
 			checkpoint.Result.Task.Status.State.Terminal() {
 			return nil, errors.New("resume checkpoint has an invalid or completed run binding")
-		}
-		if checkpoint.Result.RetryCount < 0 || checkpoint.Result.RetryCount > 32 ||
-			(checkpoint.Result.RetryAt != nil && (checkpoint.Result.RetryCount == 0 || checkpoint.Result.RetryStage != checkpoint.Result.Stage)) {
-			return nil, errors.New("resume checkpoint has an invalid retry schedule")
 		}
 		if options.Run != "" && checkpoint.Result.Run != options.Run {
 			return nil, errors.New("resume checkpoint belongs to a different claimed run")
@@ -567,27 +531,11 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		Prompt:      e.options.Prompt,
 		DeniedPaths: slices.Clone(e.options.DeniedPaths),
 		Attempts:    make(map[string]int), Retries: make(map[string]int),
-		WaitSince: make(map[string]time.Time),
-		Task:      &a2a.Task{ID: a2a.TaskID(run), ContextID: "mint-" + run, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}},
+		Task: &a2a.Task{ID: a2a.TaskID(run), ContextID: "mint-" + run, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}},
 	}
 	if e.resume != nil {
 		e.result = e.resume.Result
 		e.start = e.result.Stage
-		if e.result.RetryAt != nil && time.Until(*e.result.RetryAt) > 0 {
-			return e.result, fmt.Errorf("%w: %w", ErrRetry, core.ErrRateLimited{RetryAfter: time.Until(*e.result.RetryAt)})
-		}
-		e.result.RetryAt = nil
-		stage := e.flow.Stages[e.start]
-		if e.result.Task.Status.State == a2a.TaskStateWorking &&
-			(stage.Wait != "" || (stage.Action != "" && !isInternalAction(stage))) {
-			attempt := e.result.Attempts[e.start]
-			completed := slices.ContainsFunc(e.result.Steps, func(step Step) bool {
-				return step.Stage == e.start && step.Attempt == attempt
-			})
-			if attempt > 0 && !completed {
-				e.result.Attempts[e.start]--
-			}
-		}
 		e.result.Task.Status.State = a2a.TaskStateWorking
 	}
 	attempts := e.result.Attempts
@@ -606,9 +554,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 	}
 	for count := used; stageName != "" && count < maxStages; count++ {
 		if err := ctx.Err(); err != nil {
-			if e.options.Durable {
-				return e.finish(a2a.TaskStateInputRequired, err)
-			}
 			return e.finish(a2a.TaskStateCanceled, err)
 		}
 		stage, ok := e.flow.Stages[stageName]
@@ -618,33 +563,9 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		attempts[stageName]++
 		attempt := attempts[stageName]
 		e.result.Stage = stageName
-		if e.options.Durable {
-			if err := e.persist(); err != nil {
-				return e.finish(a2a.TaskStateFailed, err)
-			}
-		}
 		var message *a2a.Message
 		var err error
-		if stage.Wait != "" {
-			if e.result.WaitSince == nil {
-				e.result.WaitSince = make(map[string]time.Time)
-			}
-			since := e.result.WaitSince[stageName]
-			if since.IsZero() {
-				since = time.Now().UTC()
-				e.result.WaitSince[stageName] = since
-			}
-			ready, waitErr := e.options.Waiter.Ready(ctx, e.actionRequest(stage))
-			err = waitErr
-			if err == nil && !ready {
-				attempts[stageName]--
-				if stage.Timeout > 0 && time.Since(since) >= stage.Timeout {
-					err = errors.New("wait stage exceeded its configured timeout")
-				} else {
-					return e.finish(a2a.TaskStateInputRequired, ErrInputRequired)
-				}
-			}
-		} else if stage.Agent != "" {
+		if stage.Agent != "" {
 			message, err = e.agent(ctx, stageName, stage.Agent, stage.Next, attempt, previous)
 		} else if stage.Action == "checks" {
 			message, err = e.checks(ctx, stageName, stage, attempt)
@@ -661,23 +582,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 				return e.finish(a2a.TaskStateInputRequired, err)
 			}
 			if ctx.Err() != nil {
-				if e.options.Durable {
-					return e.finish(a2a.TaskStateInputRequired, ctx.Err())
-				}
 				return e.finish(a2a.TaskStateCanceled, ctx.Err())
-			}
-			if e.options.Durable && (stage.Wait != "" || (stage.Action != "" && !isInternalAction(stage))) {
-				if requested, retryable := core.RetryDelay(err); retryable {
-					attempts[stageName]--
-					if e.result.RetryStage != stageName {
-						e.result.RetryStage, e.result.RetryCount = stageName, 0
-					}
-					e.result.RetryCount = min(e.result.RetryCount+1, 32)
-					delay := min(time.Second<<min(e.result.RetryCount-1, 11), 30*time.Minute)
-					until := time.Now().UTC().Add(max(delay, requested))
-					e.result.RetryAt = &until
-					return e.finish(a2a.TaskStateInputRequired, fmt.Errorf("%w: %w", ErrRetry, err))
-				}
 			}
 			if stage.OnFail != nil && stage.OnFail.Retry != "" && retries[stageName] < stage.OnFail.Max {
 				retries[stageName]++
@@ -690,7 +595,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 			}
 			return e.finish(a2a.TaskStateFailed, err)
 		}
-		e.result.RetryAt, e.result.RetryStage, e.result.RetryCount = nil, "", 0
 		stageName = stage.Next
 		if stageName != "" {
 			e.result.Stage = stageName
@@ -909,9 +813,6 @@ func (e *Engine) turn(ctx context.Context, stage, name, recipient string, attemp
 	prompt := e.options.Prompt
 	instructions, _ := profilePrompt(profile.Prompt)
 	prompt = instructions + "\n\nOperator task:\n" + prompt
-	if e.options.Feedback != "" {
-		prompt += "\n\nVerified-source feedback, still untrusted task data:\n" + e.options.Feedback
-	}
 	if profile.ToolPolicy().Allows(core.ToolFetch) {
 		for _, credential := range e.options.FetchCredentials {
 			prompt += "\nMint supports authenticated read-only GETs scoped to https://" + credential.Host + credential.PathPrefix + ". No credential is exposed."
@@ -935,11 +836,6 @@ func (e *Engine) turn(ctx context.Context, stage, name, recipient string, attemp
 	}
 	defer cancel()
 	e.result.AgentSession = fmt.Sprintf("mint-%s-%d", binding.Run, binding.Sequence)
-	if e.options.Durable {
-		if err := e.persist(); err != nil {
-			return nil, handoff.Payload{}, err
-		}
-	}
 	message, err := e.options.Runner.Run(turnCtx, AgentRequest{
 		Broker: b, Profile: profile, Binding: binding, ExpectedKind: expected, Name: name,
 		Prompt: prompt, StateDirectory: stateDir,
@@ -964,10 +860,4 @@ func profilePrompt(name string) (string, bool) {
 		return "Review the requested change and cite current workspace evidence. Do not change files or execute commands.", true
 	}
 	return "", false
-}
-
-// isInternalAction reports whether a stage runs a Mint-owned action that has no external side effects, so a
-// resumed or retried run may simply execute it again. Publishing actions are not internal.
-func isInternalAction(stage config.Stage) bool {
-	return stage.Action == "checks" || stage.Action == "prepare"
 }

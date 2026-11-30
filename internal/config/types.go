@@ -149,13 +149,12 @@ type FlowTrigger struct {
 	From   []string `yaml:"from"`
 }
 
-// Stage is one node: exactly one of Agent, Action or Wait.
+// Stage is one node: exactly one of Agent or Action. Timeout bounds one agent turn.
 type Stage struct {
 	With    map[string]string `yaml:"with"`
 	OnFail  *OnFail           `yaml:"on_fail"`
 	Agent   string            `yaml:"agent"`
 	Action  string            `yaml:"action"`
-	Wait    string            `yaml:"wait"`
 	Next    string            `yaml:"next"`
 	Timeout time.Duration     `yaml:"timeout"`
 }

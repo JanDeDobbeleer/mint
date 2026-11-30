@@ -424,13 +424,13 @@ func (c *Config) validateFlows(p *problems) {
 			sp := path + ".stages." + sn
 			nameOK(p, sp, sn)
 			kinds := 0
-			for _, v := range []string{s.Agent, s.Action, s.Wait} {
+			for _, v := range []string{s.Agent, s.Action} {
 				if v != "" {
 					kinds++
 				}
 			}
 			if kinds != 1 {
-				p.add(sp, "exactly one of agent, action or wait is required")
+				p.add(sp, "exactly one of agent or action is required")
 			}
 			if s.Agent != "" {
 				if _, ok := c.Agents[s.Agent]; !ok {

@@ -376,9 +376,6 @@ type workflowActions struct {
 }
 
 func (a *workflowActions) Preflight(_ context.Context, request flow.ActionRequest) error {
-	if request.Stage.Wait != "" {
-		return errors.New("daemon flows have no wait stages")
-	}
 	if request.Stage.Action != "github.open-pr" && request.Stage.Action != "comment" {
 		return errors.New("daemon trusted action is unsupported")
 	}

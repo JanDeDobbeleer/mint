@@ -75,7 +75,7 @@ maintainer re-applies the label. There is no multi-machine coordination; run one
 | `runtime/docker` | 78 | REMOVED | No Docker backend. |
 | `runtime/hostsandbox` | 247 | REMOVED | Interactive-launch compatibility only. |
 | `config` | 1328 | TRIM | Drop `schedule` and `vault` coupling; one YAML shape. |
-| `flow` | 1405 | TRIM (open) | Keep stages, budgets, handoff routing. Checkpoint, resume and wait are now unreachable from the daemon; see "Order of work". |
+| `flow` | 1405 | TRIMMED | Stages, budgets, handoff routing, `prepare` and `checks`. Durable mode, `wait` stages, retry parking and recoverable actions are gone. Resume and checkpoints stay for `mint run`. |
 | `daemon` | 1301 | TRIM | Keep `router`, `supervisor`, `workflow`. Delete `cron.go`. |
 | `action` | 504 | TRIM | Keep push, PR, comment, checks. |
 | `state` | 253 | OPEN | Only the local PAT publishing path still uses it; see "Order of work". |
@@ -183,7 +183,7 @@ Limits, stated plainly:
 3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
 4. **Done.** Removed `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode, `environment` (with `mint image` and the workflow Prepare hook), the run `journal`, the merge `integration` gate and the `schedule` parser, replaced by the label claim and `publish.Push` (see "Run lifecycle").
 5. **Done.** Dropped the legacy v1 config schema: `version: 2` is the only accepted value, and hooks, network bundles, sandbox network and credentials, global triggers, retry, per-runtime limits, `runs_on` on a project, agent `args` and `resume`, config reload and the legacy example are gone. The execution backend is now required instead of defaulting to the weakly isolated `processcontainer`.
-6. **Open: trim the flow engine.** Durable checkpoints, resume, `wait` stages and `ErrRetry` are now unreachable from the daemon. `mint run` still exercises some of them locally.
+6. **Done.** Trimmed the flow engine: removed durable mode, the waiter and `wait` stages (and the `wait` key in config), feedback, retry parking with `ErrRetry`, recoverable actions and their checkpoint fields. Local resume and checkpoints remain because `mint run --resume` uses them; whether that command stays is item 7. `engine.go` is 863 lines, down from 973.
 7. **Open: decide the fate of `mint run`, `state` and the PAT publishing path** (`action/github`, `identity` PAT). They serve a local one-shot run that the daemon does not need.
 8. **Open: startup sweep** of leftover Mint-named WSLC containers after a crash.
 9. **Open:** the merge-only parts of the `githubtest` fixture (`/merges`, merge modes) have no users.
