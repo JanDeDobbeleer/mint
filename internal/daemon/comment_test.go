@@ -13,9 +13,9 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/handoff"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	"github.com/JanDeDobbeleer/mint/internal/state"
 )
 
@@ -34,7 +34,7 @@ func (c *commentAPI) Request(_ context.Context, method, _ string, input any) (*g
 	for _, body := range c.bodies {
 		comments = append(comments, map[string]string{"body": body})
 	}
-	return journaltest.JSON(200, comments), nil
+	return githubtest.JSON(200, comments), nil
 }
 
 func TestCommentRecoveryDoesNotDuplicateAfterLostResponse(t *testing.T) {

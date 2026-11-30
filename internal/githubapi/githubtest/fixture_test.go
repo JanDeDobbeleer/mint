@@ -1,4 +1,4 @@
-package journaltest_test
+package githubtest_test
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	"github.com/JanDeDobbeleer/mint/internal/source"
 	"github.com/JanDeDobbeleer/mint/internal/state"
 )
@@ -21,7 +21,7 @@ const config = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 func TestSourceJournalAndMerge(t *testing.T) {
 	ctx := context.Background()
-	f := journaltest.New(t)
+	f := githubtest.New(t)
 	if err := f.SetRepository("example/repo", 73, "trunk"); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestSourceJournalAndMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("base")
-	base, err := f.SetDefaultFiles(map[string]journaltest.File{
+	base, err := f.SetDefaultFiles(map[string]githubtest.File{
 		"src/base.txt": {Mode: "100644", Data: data},
 		".mint/rules":  {Mode: "100644", Data: []byte("guidance")},
 	})
@@ -69,7 +69,7 @@ func TestSourceJournalAndMerge(t *testing.T) {
 	if err != nil || rec.Head == previousHead {
 		t.Fatalf("save workspace: %v", err)
 	}
-	candidate, err := f.CommitFiles(base, map[string]journaltest.File{
+	candidate, err := f.CommitFiles(base, map[string]githubtest.File{
 		"src/candidate.txt": {Mode: "100644", Data: []byte("candidate")},
 	}, nil, "candidate")
 	if err != nil {
@@ -106,7 +106,7 @@ func TestSourceJournalAndMerge(t *testing.T) {
 
 func TestHookAndMergeConflicts(t *testing.T) {
 	ctx := context.Background()
-	f := journaltest.New(t)
+	f := githubtest.New(t)
 	base, ok := f.Ref("main")
 	if !ok {
 		t.Fatal("missing default branch")
@@ -120,7 +120,7 @@ func TestHookAndMergeConflicts(t *testing.T) {
 			if _, ok := f.Ref("main"); !ok {
 				t.Error("hook could not read fixture")
 			}
-			return journaltest.JSON(200, []any{map[string]any{
+			return githubtest.JSON(200, []any{map[string]any{
 				"id": 12, "number": 7, "title": "Issue", "body": "Hello", "state": "open",
 				"updated_at": time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), "user": map[string]any{"id": 13, "login": "contributor"},
 				"labels": []any{map[string]string{"name": "mint"}},
@@ -152,7 +152,7 @@ func TestHookAndMergeConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := f.CommitFiles(base, map[string]journaltest.File{"a": {Mode: "100644", Data: []byte("right")}}, nil, "conflict")
+	candidate, err := f.CommitFiles(base, map[string]githubtest.File{"a": {Mode: "100644", Data: []byte("right")}}, nil, "conflict")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,11 +173,11 @@ func TestHookAndMergeConflicts(t *testing.T) {
 
 func TestHookAndRecordedRequestCopies(t *testing.T) {
 	ctx := context.Background()
-	f := journaltest.New(t)
+	f := githubtest.New(t)
 	want := "/repos/acme/mint/pulls/7/reviews?per_page=100"
 	f.SetHook(func(_ context.Context, method, target string, _ any) (*githubapi.Response, error, bool) {
 		if method == http.MethodGet && target == want {
-			return journaltest.JSON(200, []any{map[string]any{"id": 27, "state": "APPROVED"}}), nil, true
+			return githubtest.JSON(200, []any{map[string]any{"id": 27, "state": "APPROVED"}}), nil, true
 		}
 		return nil, nil, false
 	})
@@ -202,7 +202,7 @@ func TestHookAndRecordedRequestCopies(t *testing.T) {
 
 func TestAmbiguousMergeRetainsEvidence(t *testing.T) {
 	ctx := context.Background()
-	f := journaltest.New(t)
+	f := githubtest.New(t)
 	base, _ := f.Ref("main")
 	key := core.NewSecretString("fixture-only-key")
 	defer key.Destroy()
@@ -215,7 +215,7 @@ func TestAmbiguousMergeRetainsEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := f.CommitFiles(base, map[string]journaltest.File{"candidate": {Mode: "100644", Data: []byte("change")}}, nil, "candidate")
+	candidate, err := f.CommitFiles(base, map[string]githubtest.File{"candidate": {Mode: "100644", Data: []byte("change")}}, nil, "candidate")
 	if err != nil {
 		t.Fatal(err)
 	}

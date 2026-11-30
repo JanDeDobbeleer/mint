@@ -14,14 +14,14 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	"github.com/JanDeDobbeleer/mint/internal/source"
 	"github.com/JanDeDobbeleer/mint/internal/state"
 )
 
 func TestScheduledClaimWithoutCheckpointRequiresAttention(t *testing.T) {
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	reader, err := source.NewGitHub(api, "acme/mint", 1)
 	require.NoError(t, err)
 	key := core.NewSecretString("cron-test-signing-key")
@@ -48,7 +48,7 @@ func TestScheduledClaimRecoversOriginalTriggerBeforeFirstCheckpoint(t *testing.T
 	require.NoError(t, err)
 	cfg, err := config.Parse(data, "mint.yaml", config.Options{Daemon: true})
 	require.NoError(t, err)
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	reader, err := source.NewGitHub(api, "acme/mint", 1)
 	require.NoError(t, err)
 	key := core.NewSecretString("cron-test-signing-key")
@@ -81,7 +81,7 @@ func TestScheduledClaimRecoversOriginalTriggerBeforeFirstCheckpoint(t *testing.T
 }
 
 func TestScheduledClaimRejectsTriggerForDifferentRun(t *testing.T) {
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	reader, err := source.NewGitHub(api, "acme/mint", 1)
 	require.NoError(t, err)
 	key := core.NewSecretString("cron-test-signing-key")

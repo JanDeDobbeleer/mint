@@ -16,8 +16,8 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	rt "github.com/JanDeDobbeleer/mint/internal/runtime"
 	"github.com/JanDeDobbeleer/mint/internal/source"
 	"github.com/JanDeDobbeleer/mint/internal/state"
@@ -76,7 +76,7 @@ func testWorkflowRetainsResources(t *testing.T, runtimeFailure bool) {
 		graph.Stages["analyze"] = stage
 		cfg.Flows["issue-to-pr"] = graph
 	}
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	reader, err := source.NewGitHub(api, "acme/mint", 1)
 	require.NoError(t, err)
 	key := core.NewSecretString("cleanup-test-signing-key")

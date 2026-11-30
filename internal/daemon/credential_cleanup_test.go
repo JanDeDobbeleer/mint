@@ -10,13 +10,13 @@ import (
 
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	"github.com/JanDeDobbeleer/mint/internal/source"
 )
 
 func TestCredentialCleanupFailureStopsSourceRetry(t *testing.T) {
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	api.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
 		return nil, errors.Join(core.ErrRateLimited{RetryAfter: time.Second}, githubapi.CredentialCleanupError{}), true
 	})
@@ -50,9 +50,9 @@ func TestSourceRetryRequiresTransientFailure(t *testing.T) {
 }
 
 func TestInvalidSourceThreadRequiresAttention(t *testing.T) {
-	api := journaltest.New(t)
+	api := githubtest.New(t)
 	api.SetHook(func(context.Context, string, string, any) (*githubapi.Response, error, bool) {
-		return journaltest.JSON(200, map[string]any{"number": 4}), nil, true
+		return githubtest.JSON(200, map[string]any{"number": 4}), nil, true
 	})
 	reader, err := source.NewGitHub(api, "acme/mint", 1)
 	require.NoError(t, err)

@@ -1,5 +1,5 @@
-// Package journaltest provides an in-memory GitHub API fixture for tests.
-package journaltest
+// Package githubtest provides an in-memory GitHub API fixture for tests.
+package githubtest
 
 import (
 	"context"

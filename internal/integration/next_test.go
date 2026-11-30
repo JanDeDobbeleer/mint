@@ -15,8 +15,8 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	"github.com/JanDeDobbeleer/mint/internal/state"
 )
 
@@ -29,7 +29,7 @@ const nextConfig = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
 type nextFixture struct {
 	now          time.Time
-	git          *journaltest.Fixture
+	git          *githubtest.Fixture
 	gate         *GitHub
 	log          *journal.Journal
 	pulls        map[int]*nextPull
@@ -44,10 +44,10 @@ type nextFixture struct {
 
 func newNextFixture(t *testing.T) *nextFixture {
 	t.Helper()
-	git := journaltest.New(t)
-	base, err := git.SetDefaultFiles(map[string]journaltest.File{"source.txt": {Mode: "100644", Data: []byte("base")}})
+	git := githubtest.New(t)
+	base, err := git.SetDefaultFiles(map[string]githubtest.File{"source.txt": {Mode: "100644", Data: []byte("base")}})
 	require.NoError(t, err)
-	head, err := git.CommitFiles(base, map[string]journaltest.File{"feature.txt": {Mode: "100644", Data: []byte("feature")}}, nil, "feature")
+	head, err := git.CommitFiles(base, map[string]githubtest.File{"feature.txt": {Mode: "100644", Data: []byte("feature")}}, nil, "feature")
 	require.NoError(t, err)
 	require.NoError(t, git.SetRef("refs/heads/feature", head))
 	key := core.NewSecretString("next-test-key")
@@ -85,7 +85,7 @@ func (f *nextFixture) request(_ context.Context, method, target string, input an
 			}
 			pulls = append(pulls, map[string]int{"number": number})
 		}
-		return journaltest.JSON(200, pulls), nil, true
+		return githubtest.JSON(200, pulls), nil, true
 	case method == "POST" && path == "/pulls":
 		body := input.(map[string]any)
 		ref := body["head"].(string)
@@ -99,13 +99,13 @@ func (f *nextFixture) request(_ context.Context, method, target string, input an
 			f.loseCreate = false
 			return nil, errors.New("lost creation response"), true
 		}
-		return journaltest.JSON(201, map[string]int{"number": 100 + f.createCalls}), nil, true
+		return githubtest.JSON(201, map[string]int{"number": 100 + f.createCalls}), nil, true
 	case strings.Contains(path, "/check-runs"):
-		return journaltest.JSON(200, map[string]any{"check_runs": []any{map[string]any{
+		return githubtest.JSON(200, map[string]any{"check_runs": []any{map[string]any{
 			"id": 8, "app": map[string]int{"id": 1}, "name": "test", "status": "completed", "conclusion": "success",
 		}}}), nil, true
 	case strings.HasSuffix(path, "/status"):
-		return journaltest.JSON(200, map[string]any{"state": "success", "statuses": []any{}}), nil, true
+		return githubtest.JSON(200, map[string]any{"state": "success", "statuses": []any{}}), nil, true
 	case strings.HasPrefix(path, "/pulls/"):
 		var number int
 		_, _ = fmt.Sscanf(path, "/pulls/%d", &number)
@@ -122,7 +122,7 @@ func (f *nextFixture) request(_ context.Context, method, target string, input an
 				reviews = append(reviews, map[string]any{"id": 12, "user": map[string]int{"id": 7},
 					"commit_id": pull.head, "state": "APPROVED"})
 			}
-			return journaltest.JSON(200, reviews), nil, true
+			return githubtest.JSON(200, reviews), nil, true
 		}
 		if method == "PATCH" {
 			pull.state = input.(map[string]string)["state"]
@@ -133,9 +133,9 @@ func (f *nextFixture) request(_ context.Context, method, target string, input an
 			}
 			f.mergeCalls++
 			pull.state, pull.merged = "closed", true
-			return journaltest.JSON(200, map[string]any{"merged": true, "sha": pull.head}), nil, true
+			return githubtest.JSON(200, map[string]any{"merged": true, "sha": pull.head}), nil, true
 		}
-		return journaltest.JSON(200, map[string]any{"number": number, "state": pull.state,
+		return githubtest.JSON(200, map[string]any{"number": number, "state": pull.state,
 			"draft": pull.draft, "mergeable_state": "clean", "merged": pull.merged, "merge_commit_sha": pull.head,
 			"head": map[string]any{"sha": pull.head, "ref": pull.ref, "repo": map[string]int{"id": 1}},
 			"base": map[string]any{"ref": "main", "repo": map[string]int{"id": 1}}}), nil, true
@@ -201,7 +201,7 @@ func TestNextRebuildsStaleCandidateFromCleanBaseAndBoundsGeneration(t *testing.T
 	require.NoError(t, err)
 	f.ready = true
 	base, _ := f.git.Ref("refs/heads/main")
-	head, err := f.git.CommitFiles(base, map[string]journaltest.File{"replacement.txt": {Mode: "100644", Data: []byte("new")}}, nil, "new feature")
+	head, err := f.git.CommitFiles(base, map[string]githubtest.File{"replacement.txt": {Mode: "100644", Data: []byte("new")}}, nil, "new feature")
 	require.NoError(t, err)
 	f.pulls[3].head = head
 	rebuild, err := f.gate.Next(t.Context(), f.log, nextConfig, f.now)

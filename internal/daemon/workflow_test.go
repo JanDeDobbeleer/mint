@@ -19,10 +19,10 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
+	"github.com/JanDeDobbeleer/mint/internal/githubapi/githubtest"
 	"github.com/JanDeDobbeleer/mint/internal/handoff"
 	"github.com/JanDeDobbeleer/mint/internal/integration"
 	"github.com/JanDeDobbeleer/mint/internal/journal"
-	"github.com/JanDeDobbeleer/mint/internal/journal/journaltest"
 	rt "github.com/JanDeDobbeleer/mint/internal/runtime"
 	"github.com/JanDeDobbeleer/mint/internal/source"
 	"github.com/JanDeDobbeleer/mint/internal/state"
@@ -49,7 +49,7 @@ func TestWorkflowRecoversMergedActionOnlyForResumedStage(t *testing.T) {
 	run, head, merged := strings.Repeat("a", 32), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	project := config.Project{Repo: "github.com/acme/mint", RepositoryID: 1,
 		Integration: config.Integration{Strategy: "merge", Method: "merge", Where: config.Where{Base: "main"}}}
-	git := journaltest.New(t)
+	git := githubtest.New(t)
 	writes := 0
 	git.SetHook(func(_ context.Context, method, target string, _ any) (*githubapi.Response, error, bool) {
 		if method != "GET" {
@@ -59,7 +59,7 @@ func TestWorkflowRecoversMergedActionOnlyForResumedStage(t *testing.T) {
 		if !strings.HasSuffix(target, "/pulls/8") {
 			return nil, errors.New("unexpected read"), true
 		}
-		return journaltest.JSON(200, map[string]any{"number": 8, "state": "closed", "merged": true,
+		return githubtest.JSON(200, map[string]any{"number": 8, "state": "closed", "merged": true,
 			"merge_commit_sha": merged, "head": map[string]any{"sha": head, "ref": "mint/" + run,
 				"repo": map[string]int{"id": 1}}, "base": map[string]any{"ref": "main", "repo": map[string]int{"id": 1}}}), nil, true
 	})
@@ -97,8 +97,8 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 	graph.Stages["approval"] = config.Stage{Wait: "approval", Next: "merge"}
 	graph.Stages["merge"] = config.Stage{Action: "github.merge"}
 	cfg.Flows["issue-to-pr"] = graph
-	git := journaltest.New(t)
-	_, err = git.SetDefaultFiles(map[string]journaltest.File{"source.txt": {Mode: "100644", Data: []byte("source")}})
+	git := githubtest.New(t)
+	_, err = git.SetDefaultFiles(map[string]githubtest.File{"source.txt": {Mode: "100644", Data: []byte("source")}})
 	require.NoError(t, err)
 	ready, merged, published, merges := false, false, 0, 0
 	head := ""
@@ -107,7 +107,7 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 		path := strings.TrimPrefix(u.Path, "/repos/acme/mint")
 		switch {
 		case path == "/issues/3":
-			return journaltest.JSON(200, map[string]any{"id": 33, "number": 3, "state": "open", "title": "task", "body": "implement",
+			return githubtest.JSON(200, map[string]any{"id": 33, "number": 3, "state": "open", "title": "task", "body": "implement",
 				"user": map[string]any{"login": "reader", "id": 7}, "labels": []any{map[string]string{"name": "mint"}}}), nil, true
 		case method == "GET" && path == "/pulls":
 			items := []any{}
@@ -115,7 +115,7 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 				items = append(items, map[string]any{"number": 8, "html_url": "https://github.com/acme/mint/pull/8",
 					"head": map[string]string{"sha": head}, "draft": !ready})
 			}
-			return journaltest.JSON(200, items), nil, true
+			return githubtest.JSON(200, items), nil, true
 		case method == "POST" && path == "/pulls":
 			branch := input.(map[string]any)["head"].(string)
 			var exists bool
@@ -130,17 +130,17 @@ func TestWorkflowPublishesParksAndRecoversSignedMultiStageCheckpoint(t *testing.
 			if merged {
 				state = "closed"
 			}
-			return journaltest.JSON(200, map[string]any{"number": 8, "state": state, "merged": merged, "merge_commit_sha": head, "draft": !ready, "mergeable_state": "clean",
+			return githubtest.JSON(200, map[string]any{"number": 8, "state": state, "merged": merged, "merge_commit_sha": head, "draft": !ready, "mergeable_state": "clean",
 				"head": map[string]any{"sha": head, "ref": "mint/" + journal.RunKey("example:issue-to-pr:3"), "repo": map[string]int{"id": 1}},
 				"base": map[string]any{"ref": "main", "repo": map[string]int{"id": 1}}}), nil, true
 		case strings.HasSuffix(path, "/reviews"):
-			return journaltest.JSON(200, []any{map[string]any{"id": 12, "user": map[string]int{"id": 7},
+			return githubtest.JSON(200, []any{map[string]any{"id": 12, "user": map[string]int{"id": 7},
 				"commit_id": head, "state": "APPROVED"}}), nil, true
 		case strings.HasSuffix(path, "/check-runs"):
-			return journaltest.JSON(200, map[string]any{"check_runs": []any{map[string]any{"id": 8, "app": map[string]int{"id": 1},
+			return githubtest.JSON(200, map[string]any{"check_runs": []any{map[string]any{"id": 8, "app": map[string]int{"id": 1},
 				"name": "test", "status": "completed", "conclusion": "success"}}}), nil, true
 		case strings.HasSuffix(path, "/status"):
-			return journaltest.JSON(200, map[string]any{"state": "success", "statuses": []any{}}), nil, true
+			return githubtest.JSON(200, map[string]any{"state": "success", "statuses": []any{}}), nil, true
 		case method == "PUT" && path == "/pulls/8/merge":
 			require.Equal(t, head, input.(map[string]string)["sha"])
 			merges++
