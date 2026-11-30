@@ -33,6 +33,12 @@ const (
 
 type Config struct {
 	Helper, Backend, Image, ImageTar, StoragePath string
+	// Path is the trusted PATH used to find host tools for the processcontainer backend. It defaults to the
+	// daemon's own PATH and must never come from a repository or an agent.
+	Path string
+	// AcceptHostIsolation acknowledges that processcontainer shares the host kernel and does not attest denial
+	// of device paths. The helper refuses that backend without it.
+	AcceptHostIsolation bool
 }
 
 type Executor struct {
@@ -137,6 +143,8 @@ type request struct {
 	StallMS     uint64            `json:"stall_ms"`
 	CPUs        uint32            `json:"cpus"`
 	MemoryMB    uint64            `json:"memory_mb"`
+	// AcceptHostIsolation is sent only for processcontainer.
+	AcceptHostIsolation bool `json:"accept_host_isolation"`
 }
 
 type response struct {
@@ -190,6 +198,21 @@ func (e *Executor) Exec(ctx context.Context, in runtime.ExecRequest) (runtime.Ex
 			return runtime.ExecResult{}, err
 		}
 		in.Command.Env = env
+	}
+	if e.config.Backend == "processcontainer" {
+		// Host tools are found on the trusted PATH and their install location is granted read-only, so a flow
+		// can name `go` without anyone listing where it lives.
+		deny := append(append(append([]string{}, req.ReadWrite...), req.Denied...), filepath.Dir(e.helper))
+		pathList := e.config.Path
+		if pathList == "" {
+			pathList = os.Getenv("PATH")
+		}
+		exe, grants, err := resolveTool(in.Command.Path, pathList, deny)
+		if err != nil {
+			return runtime.ExecResult{}, &Failure{"cannot resolve host tool: " + err.Error()}
+		}
+		in.Command.Path = exe
+		req.ReadOnly = addGrants(req.ReadOnly, grants)
 	}
 	if err := validateCommand(in.Command, e.config.Backend); err != nil {
 		return runtime.ExecResult{}, err
@@ -296,7 +319,8 @@ func (e *Executor) prepare(policy core.ExecutionPolicy) (request, error) {
 	req := request{Version: protocolVersion, Backend: e.config.Backend, Image: e.config.Image,
 		ImageTar: e.config.ImageTar, StoragePath: e.config.StoragePath,
 		Args: []string{}, Env: map[string]string{}, ReadOnly: []string{}, ReadWrite: []string{}, Denied: []string{}, Input: []byte{},
-		WallMS: durationMS(policy.Limits.WallClock), StallMS: durationMS(policy.Limits.StallTimeout)}
+		WallMS: durationMS(policy.Limits.WallClock), StallMS: durationMS(policy.Limits.StallTimeout),
+		AcceptHostIsolation: e.config.Backend == "processcontainer" && e.config.AcceptHostIsolation}
 	req.CPUs = uint32(policy.Limits.CPUs)
 	req.MemoryMB = uint64(policy.Limits.MemoryBytes / (1024 * 1024))
 	var err error

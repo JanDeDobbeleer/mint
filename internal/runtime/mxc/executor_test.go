@@ -101,11 +101,24 @@ func fixture(t *testing.T) *Executor {
 
 func policy() core.ExecutionPolicy { return core.ExecutionPolicy{Network: core.NetworkDisabled} }
 
+// commandPath returns a real stub file whose name selects the fake helper's behaviour. Host commands are
+// resolved on disk before they run, so the path must exist.
 func commandPath(s string) string {
-	if goruntime.GOOS == "windows" {
-		return `C:\` + s + `.exe`
+	dir := filepath.Join(os.TempDir(), "mint-mxc-test-tools")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		panic(err)
 	}
-	return "/" + s
+	name := s
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dir, name)
+	if _, err := os.Stat(path); err != nil {
+		if err := os.WriteFile(path, []byte("stub"), 0o755); err != nil {
+			panic(err)
+		}
+	}
+	return path
 }
 
 func TestProtocolAndResults(t *testing.T) {
@@ -397,5 +410,51 @@ func TestNativeSmoke(t *testing.T) {
 	_, err = e.Exec(cancelCtx, runtime.ExecRequest{Policy: policy(), Command: c})
 	if err == nil {
 		t.Fatal("long-running command was not cancelled")
+	}
+}
+
+// TestHostToolchainSmoke runs `go test` from the host PATH in a processcontainer over a read-only workspace.
+// Nothing in the policy names where Go lives: the executor resolves it and grants its install root read-only.
+func TestHostToolchainSmoke(t *testing.T) {
+	helper := os.Getenv("MINT_MXC_SMOKE_HOST")
+	if helper == "" || goruntime.GOOS != "windows" {
+		t.Skip("opt-in Windows host toolchain smoke; set MINT_MXC_SMOKE_HOST to a helper built from this tree")
+	}
+	e, err := New(Config{Helper: helper, Backend: "processcontainer", AcceptHostIsolation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, scratch := t.TempDir(), t.TempDir()
+	// The container remaps TEMP, so Go's work directory must be an explicit scratch path that already exists.
+	if err := os.MkdirAll(filepath.Join(scratch, "gotmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"go.mod":        "module example.test/smoke\n\ngo 1.21\n",
+		"smoke_test.go": "package smoke\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := core.ExecutionPolicy{Network: core.NetworkDisabled}
+	p.Filesystem.ReadOnly = []string{workspace}
+	p.Filesystem.ReadWrite = []string{scratch}
+	root := os.Getenv("SystemRoot")
+	env := map[string]string{
+		"SystemRoot": root, "WINDIR": root, "LOCALAPPDATA": scratch,
+		"GOENV": "off", "GOTOOLCHAIN": "local", "GOSUMDB": "off", "GOFLAGS": "-mod=mod", "CGO_ENABLED": "0",
+		"GOCACHE": filepath.Join(scratch, "cache"), "GOPATH": filepath.Join(scratch, "gopath"),
+		"TEMP": scratch, "TMP": scratch, "GOTMPDIR": filepath.Join(scratch, "gotmp"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	res, err := e.Exec(ctx, runtime.ExecRequest{Policy: p, Command: core.Command{Path: "go", Args: []string{"test", "./..."}, Dir: workspace, Env: env}})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("go test failed: exit %d error %v\noutput: %s\nstderr: %s", res.ExitCode, err, res.Output, res.Error)
+	}
+	t.Logf("go test output: %s", strings.TrimSpace(res.Output))
+	if entries, _ := os.ReadDir(workspace); len(entries) != 2 {
+		t.Fatalf("workspace changed during a read-only run: %v", entries)
 	}
 }
