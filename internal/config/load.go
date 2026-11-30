@@ -455,6 +455,26 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 				p.add(cp+".runs_on", "must be linux or windows")
 			}
 		}
+		if len(pr.Prepare) > maxPrepareCommands {
+			p.add(path+".prepare", "at most %d prepare commands are allowed", maxPrepareCommands)
+		}
+		if len(pr.Prepare) > 0 {
+			if c.Execution.Host == nil {
+				p.add(path+".prepare", "prepare commands run online on the host and need execution.host with accept_host_isolation: true")
+			}
+			if slices.ContainsFunc(pr.Senders, func(s Sender) bool { return s.Trust != "maintainer" }) {
+				p.add(path+".prepare", "prepare commands run online on the host, so the project may list maintainer senders only")
+			}
+		}
+		for i, pc := range pr.Prepare {
+			pp := fmt.Sprintf("%s.prepare[%d]", path, i)
+			if pc.Name == "" || len(pc.Command) == 0 || slices.Contains(pc.Command, "") {
+				p.add(pp, "a prepare command needs a name and a command without empty arguments")
+			}
+			if pc.RunsOn != "" {
+				p.add(pp+".runs_on", "prepare commands always run on the host; remove runs_on")
+			}
+		}
 		c.validateIntegration(p, path+".integration", pr.Integration)
 		if pr.Output != nil {
 			validateOutput(p, path+".output", *pr.Output)
@@ -502,6 +522,9 @@ func (c *Config) validateIntegration(p *problems, path string, in Integration) {
 		p.add(path+".approvers", "an enabled strategy needs at least one approver (native review approvals count)")
 	}
 }
+
+// maxPrepareCommands bounds the online commands one project may run before its offline stages.
+const maxPrepareCommands = 16
 
 var outputTypes = []string{"comment", "open-pr", "reply-draft", "label"}
 

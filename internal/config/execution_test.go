@@ -107,3 +107,39 @@ func TestWindowsChecksRunOnTheHostOnlyWhenAcceptedAndMaintainerGated(t *testing.
 	_, err = Parse([]byte(withHost), "mint.yaml", Options{Daemon: true})
 	require.NoError(t, err, "a host block without a Windows check is allowed")
 }
+
+const prepareBlock = "    prepare:\n      - { name: modules, command: [go, mod, download] }\n"
+
+func TestPrepareCommandsRunOnlineOnlyWhenAcceptedAndMaintainerGated(t *testing.T) {
+	base := daemonExample(t)
+	require.Contains(t, base, "    checks:\n")
+	withHost := strings.Replace(base, exampleExecution, exampleExecution+hostBlock, 1)
+	withPrepare := strings.Replace(withHost, "    checks:\n", prepareBlock+"    checks:\n", 1)
+
+	cfg, err := Parse([]byte(withPrepare), "mint.yaml", Options{Daemon: true})
+	require.NoError(t, err)
+	prepare := cfg.Projects["example"].Prepare
+	require.Len(t, prepare, 1)
+	require.Equal(t, "modules", prepare[0].Name)
+	require.Equal(t, []string{"go", "mod", "download"}, prepare[0].Command)
+
+	many := strings.Repeat("      - { name: x, command: [go, mod, download] }\n", maxPrepareCommands)
+	for name, c := range map[string]struct{ data, want string }{
+		"no host block":   {strings.Replace(base, "    checks:\n", prepareBlock+"    checks:\n", 1), "execution.host"},
+		"customer sender": {strings.Replace(withPrepare, "trust: maintainer", "trust: customer", 1), "maintainer senders only"},
+		"runs_on is not allowed": {
+			strings.Replace(withPrepare, prepareBlock, strings.Replace(prepareBlock, "{ name: modules,", "{ name: modules, runs_on: windows,", 1), 1),
+			"remove runs_on",
+		},
+		"empty command": {
+			strings.Replace(withPrepare, prepareBlock, strings.Replace(prepareBlock, "command: [go, mod, download]", "command: []", 1), 1),
+			"a prepare command needs a name",
+		},
+		"too many": {strings.Replace(withPrepare, prepareBlock, prepareBlock+many, 1), "at most"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(c.data), "mint.yaml", Options{Daemon: true})
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+}

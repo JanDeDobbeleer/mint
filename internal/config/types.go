@@ -142,15 +142,18 @@ type Execution struct {
 
 // Project binds a repository to a runtime, a sandbox, trusted senders and an integration strategy.
 type Project struct {
-	Output       *OutputPolicy `yaml:"output"`
-	Repo         string        `yaml:"repo"`
-	RunsOn       string        `yaml:"runs_on"`
-	Sandbox      string        `yaml:"sandbox"`
-	Senders      []Sender      `yaml:"senders"`
-	Checks       []Check       `yaml:"checks"`
-	Integration  Integration   `yaml:"integration"`
-	RepositoryID int64         `yaml:"repository_id"`
-	Staged       bool          `yaml:"staged"`
+	Output  *OutputPolicy `yaml:"output"`
+	Repo    string        `yaml:"repo"`
+	RunsOn  string        `yaml:"runs_on"`
+	Sandbox string        `yaml:"sandbox"`
+	Senders []Sender      `yaml:"senders"`
+	// Prepare lists operator-authored commands that a `prepare` stage runs online on the host before the offline
+	// stages, for example `go mod download`. They never come from a repository or an agent.
+	Prepare      []Check     `yaml:"prepare"`
+	Checks       []Check     `yaml:"checks"`
+	Integration  Integration `yaml:"integration"`
+	RepositoryID int64       `yaml:"repository_id"`
+	Staged       bool        `yaml:"staged"`
 }
 
 // Sender maps a verified identity to a trust tier.

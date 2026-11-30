@@ -182,7 +182,7 @@ func (e *Engine) hostBroker(binding handoff.Binding) (*broker.Broker, func(), er
 	b, err := e.assembleBroker(core.ToolPolicy{
 		Network: core.NetworkDisabled, Workspace: core.WorkspaceReadWrite,
 		Tools: []string{core.ToolExec, core.ToolFinish},
-	}, binding, e.options.HostExecutor, policy, nil, environment)
+	}, binding, e.options.HostExecutor, policy, nil, environment, false)
 	if err != nil {
 		removeScratch()
 		return nil, nil, err

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -462,4 +463,98 @@ func TestWindowsCheckEndToEndOnTheHost(t *testing.T) {
 	after, err := WorkspaceDigest(options.Workspace)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "a host check must leave the workspace untouched")
+}
+
+func withPrepareStage(t *testing.T, options Options, host rt.Executor) Options {
+	t.Helper()
+	project := options.Config.Projects[options.Project]
+	project.Prepare = []config.Check{{Name: "modules", Command: []string{"go", "mod", "download"}}}
+	options.Config.Projects[options.Project] = project
+	flow := options.Config.Flows[options.Flow]
+	flow.Stages = maps.Clone(flow.Stages)
+	flow.Stages["prepare"] = config.Stage{Action: "prepare", Next: "analyze"}
+	options.Config.Flows[options.Flow] = flow
+	options.HostExecutor = host
+	return options
+}
+
+func TestPrepareStageRunsOnlineOnTheHostBeforeAnyAgent(t *testing.T) {
+	host := &checkExecutor{}
+	options := withPrepareStage(t, flowOptions(t), host)
+	calls := []string{}
+	inner := normalRunner(t, &calls)
+	options.Runner = runnerFunc(func(ctx context.Context, request AgentRequest) (*a2a.Message, error) {
+		require.Len(t, host.requests, 1, "prepare runs before the first agent")
+		return inner(ctx, request)
+	})
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	result, err := engine.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, a2a.TaskStateCompleted, result.Task.Status.State)
+	require.Equal(t, []string{"analyst", "coder"}, calls)
+
+	request := host.requests[0]
+	require.True(t, request.Online, "the prepare command is the only one that gets internet access")
+	require.Equal(t, "go", request.Command.Path)
+	require.Equal(t, []string{"mod", "download"}, request.Command.Args)
+	require.Equal(t, core.NetworkDisabled, request.Policy.Network, "the policy itself still forbids networking")
+	require.Contains(t, request.Policy.Filesystem.ReadWrite, options.Workspace)
+	cache := filepath.Join(options.Workspace, ".mint-cache")
+	require.Equal(t, filepath.Join(cache, "gopath"), request.Command.Env["GOPATH"])
+	require.Equal(t, "local", request.Command.Env["GOTOOLCHAIN"])
+	require.NotContains(t, request.Command.Env, "GOSUMDB", "module checksums stay verified while online")
+
+	linux := options.Executor.(*checkExecutor)
+	require.NotEmpty(t, linux.requests)
+	for _, offline := range linux.requests {
+		require.False(t, offline.Online, "no offline command ever gets internet access")
+	}
+}
+
+func TestFailedPrepareStopsTheRunBeforeAnyAgent(t *testing.T) {
+	host := &checkExecutor{fail: 1}
+	options := withPrepareStage(t, flowOptions(t), host)
+	calls := []string{}
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	_, err = engine.Run(t.Context())
+	require.ErrorContains(t, err, "prepare commands did not succeed")
+	require.Empty(t, calls, "no agent runs after a failed prepare")
+	require.Empty(t, options.Executor.(*checkExecutor).requests)
+}
+
+func TestPrepareStageNeedsTheHostExecutor(t *testing.T) {
+	options := withPrepareStage(t, flowOptions(t), nil)
+	options.Runner = normalRunner(t, &[]string{})
+	_, err := New(t.Context(), options)
+	require.ErrorContains(t, err, "host executor")
+}
+
+// vendoringExecutor writes a vendor directory into the workspace, as `go mod vendor` would.
+type vendoringExecutor struct{ *checkExecutor }
+
+func (e vendoringExecutor) Exec(ctx context.Context, request rt.ExecRequest) (rt.ExecResult, error) {
+	dir := filepath.Join(request.Command.Dir, "vendor")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return rt.ExecResult{}, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dep.go"), []byte("package dep\n"), 0o600); err != nil {
+		return rt.ExecResult{}, err
+	}
+	return e.checkExecutor.Exec(ctx, request)
+}
+
+func TestPrepareOutputBecomesTheBaselineNotAnAgentChange(t *testing.T) {
+	options := withPrepareStage(t, flowOptions(t), vendoringExecutor{&checkExecutor{}})
+	calls := []string{}
+	options.Runner = normalRunner(t, &calls)
+	engine, err := New(t.Context(), options)
+	require.NoError(t, err)
+	require.NotContains(t, engine.baseline, "vendor/dep.go", "the file does not exist before prepare")
+	_, err = engine.Run(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, engine.baseline, "vendor/dep.go", "prepare output is absorbed so it is never published as a change")
+	require.NotContains(t, engine.baseline, "result.txt", "the agent's own change is not in the baseline")
 }

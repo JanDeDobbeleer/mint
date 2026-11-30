@@ -289,6 +289,16 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 					return nil, err
 				}
 			}
+		case stage.Action == "prepare":
+			if len(project.Prepare) == 0 || len(project.Prepare) > 16 {
+				return nil, errors.New("prepare stage requires between 1 and 16 configured prepare commands")
+			}
+			if len(stage.With) != 0 {
+				return nil, errors.New("prepare stage does not accept action parameters")
+			}
+			if options.HostExecutor == nil {
+				return nil, errors.New("prepare stage needs the host executor, which is not configured")
+			}
 		case stage.Action == "checks":
 			if len(project.Checks) == 0 || len(project.Checks) > 64 {
 				return nil, errors.New("checks stage requires between 1 and 64 configured offline checks")
@@ -583,7 +593,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		e.result.RetryAt = nil
 		stage := e.flow.Stages[e.start]
 		if e.result.Task.Status.State == a2a.TaskStateWorking &&
-			(stage.Wait != "" || (stage.Action != "" && stage.Action != "checks")) {
+			(stage.Wait != "" || (stage.Action != "" && !isInternalAction(stage))) {
 			attempt := e.result.Attempts[e.start]
 			completed := slices.ContainsFunc(e.result.Steps, func(step Step) bool {
 				return step.Stage == e.start && step.Attempt == attempt
@@ -655,6 +665,8 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 			message, err = e.agent(ctx, stageName, stage.Agent, stage.Next, attempt, previous)
 		} else if stage.Action == "checks" {
 			message, err = e.checks(ctx, stageName, stage, attempt)
+		} else if stage.Action == "prepare" {
+			message, err = e.prepare(ctx, stageName, stage, attempt)
 		} else {
 			message, err = e.action(ctx, stageName, stage, attempt)
 		}
@@ -674,7 +686,7 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 				}
 				return e.finish(a2a.TaskStateCanceled, ctx.Err())
 			}
-			if e.options.Durable && (stage.Wait != "" || (stage.Action != "" && stage.Action != "checks")) {
+			if e.options.Durable && (stage.Wait != "" || (stage.Action != "" && !isInternalAction(stage))) {
 				if requested, retryable := core.RetryDelay(err); retryable {
 					attempts[stageName]--
 					if e.result.RetryStage != stageName {
@@ -776,13 +788,13 @@ func (e *Engine) newBroker(profile core.ToolPolicy, sandbox string, binding hand
 	for name, value := range e.options.Config.Execution.Environment {
 		environment[name] = strings.ReplaceAll(value, "${workspace}", e.options.Workspace)
 	}
-	return e.assembleBroker(profile, binding, e.options.Executor, policy, commands, environment)
+	return e.assembleBroker(profile, binding, e.options.Executor, policy, commands, environment, false)
 }
 
 // assembleBroker builds a broker over one executor and one resolved execution policy. The Linux path and the host
 // (Windows) check path differ only in those inputs.
 func (e *Engine) assembleBroker(profile core.ToolPolicy, binding handoff.Binding, executor rt.Executor,
-	policy core.ExecutionPolicy, commands, environment map[string]string) (*broker.Broker, error) {
+	policy core.ExecutionPolicy, commands, environment map[string]string, online bool) (*broker.Broker, error) {
 	output := e.options.Config.Output
 	if e.project.Output != nil {
 		output = *e.project.Output
@@ -796,7 +808,7 @@ func (e *Engine) assembleBroker(profile core.ToolPolicy, binding handoff.Binding
 		Commands: commands, Environment: environment,
 		FetchCredentials: credentials,
 		Owner:            binding.Run + "/" + binding.Stage, Revision: fmt.Sprintf("%s-%d", binding.Run, binding.Sequence),
-		ProtectedPaths: output.ProtectedPaths, Secrets: e.options.Secrets,
+		ProtectedPaths: output.ProtectedPaths, Secrets: e.options.Secrets, Online: online,
 	})
 }
 
@@ -981,4 +993,10 @@ func profilePrompt(name string) (string, bool) {
 		return "Review the requested change and cite current workspace evidence. Do not change files or execute commands.", true
 	}
 	return "", false
+}
+
+// isInternalAction reports whether a stage runs a Mint-owned action that has no external side effects, so a
+// resumed or retried run may simply execute it again. Publishing actions are not internal.
+func isInternalAction(stage config.Stage) bool {
+	return stage.Action == "checks" || stage.Action == "prepare"
 }

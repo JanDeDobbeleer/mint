@@ -69,6 +69,13 @@ projects:
     staged: true
     senders:
       - { match: "github:owner", trust: maintainer }
+    # Optional: operator-authored commands that a `prepare` stage runs ONLINE on the host before the offline
+    # stages, so dependencies are fetched once and the offline stages need no network. They come from this file,
+    # never from a repository or an agent, and need execution.host and maintainer-only senders. Only internet
+    # egress is allowed: private-network and host-loopback traffic stay blocked. Commands that run install scripts
+    # (npm, pip) execute that code inside the host container; prefer `go mod download` style fetches.
+    # prepare:
+    #   - { name: modules, command: [go, mod, download] }
     checks:
       - { name: test, command: [go, test, '-mod=vendor', ./...] }
       - { name: vet, command: [go, vet, ./...] }
@@ -87,6 +94,14 @@ flows:
       verify:
         action: checks
         on_fail: { retry: implement, max: 2 }
+  # A flow that fetches dependencies first (see `prepare` above): the entry stage becomes `prepare`.
+  # local-with-prepare:
+  #   on: { source: github, kind: issue, label: mint-local }
+  #   stages:
+  #     prepare: { action: prepare, next: analyze }
+  #     analyze: { agent: analyst, next: implement }
+  #     implement: { agent: coder, next: verify }
+  #     verify: { action: checks, on_fail: { retry: implement, max: 2 } }
   issue-to-pr:
     on: { source: github, kind: issue, label: mint }
     stages:
