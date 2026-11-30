@@ -32,17 +32,6 @@ type Event struct {
 	Verified bool
 }
 
-// Outcome selects the next edge of a flow stage.
-type Outcome string
-
-const (
-	OutcomeDone       Outcome = "done"
-	OutcomeFail       Outcome = "fail"
-	OutcomeRetry      Outcome = "retry"
-	OutcomeNeedsInput Outcome = "needs_input"
-	OutcomeStalled    Outcome = "stalled"
-)
-
 // FSPolicy lists filesystem paths a session may read or write.
 type FSPolicy struct {
 	ReadOnly  []string
@@ -59,22 +48,6 @@ type Limits struct {
 	StallTimeout time.Duration
 }
 
-// AgentInfo is what a runtime may know about an agent when it decides whether to host it.
-type AgentInfo struct {
-	Name        string
-	HostSandbox bool // the agent brings its own OS sandbox that the host runtime relies on
-}
-
-// RuntimeInfo is what an agent may know about the runtime that hosts it.
-type RuntimeInfo struct {
-	Name string
-	// Dir is the workspace directory the agent will run in.
-	Dir string
-	// Environ is the inherited environment the runtime forwards from.
-	Environ []string
-	Host    bool // the runtime runs directly on the operator's host
-}
-
 // Command describes the process a runtime must start.
 type Command struct {
 	Env   map[string]string // overrides on top of the runtime's filtered environment
@@ -84,21 +57,7 @@ type Command struct {
 	Args  []string
 }
 
-// SessionResult is the raw outcome of one agent process.
-type SessionResult struct {
-	Output   string
-	ExitCode int
-}
-
-// AgentOutcome is the interpreted result of one agent turn.
-type AgentOutcome struct {
-	Summary string
-	Status  Outcome
-}
-
 var (
-	// ErrWindowClosed means a reply was attempted outside a messaging window.
-	ErrWindowClosed = errors.New("messaging window closed")
 	// ErrUnknownChecker means a checker could not give a verdict; it must never count as clean.
 	ErrUnknownChecker = errors.New("unknown checker result")
 	// ErrUnverifiedShutdown means a runtime may still be using its resources.
