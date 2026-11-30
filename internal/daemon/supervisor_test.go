@@ -14,7 +14,7 @@ import (
 
 func routingConfig() *config.Config {
 	return &config.Config{Version: 2,
-		Projects: map[string]config.Project{"project": {Repo: "github.com/owner/repo", RepositoryID: 9, RunsOn: "mxc"}},
+		Projects: map[string]config.Project{"project": {Repo: "github.com/owner/repo", RepositoryID: 9}},
 		Flows:    map[string]config.Flow{"flow": {On: config.FlowTrigger{Source: "github", Kind: "issue", Label: "mint"}}},
 		Limits:   config.Limits{MaxConcurrentRuns: 2, PerRepo: 1}}
 }

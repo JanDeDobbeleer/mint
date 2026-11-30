@@ -64,7 +64,6 @@ projects:
   example:
     repo: github.com/owner/repository
     # repository_id: 123  # Required for every project when github_app is configured.
-    runs_on: mxc
     sandbox: build
     staged: true
     senders:

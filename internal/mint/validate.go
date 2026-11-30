@@ -32,7 +32,7 @@ func runValidate(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{Daemon: true})
+	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{})
 	if err != nil {
 		return err
 	}

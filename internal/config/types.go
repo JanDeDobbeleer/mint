@@ -10,29 +10,22 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/core"
 )
 
-// SupportedVersion is the legacy schema retained for compatibility.
-const SupportedVersion = 1
-
-// DaemonVersion is the split-plane schema. Version 1 remains readable for compatibility only.
-const DaemonVersion = 2
+// SchemaVersion is the only supported schema: split-plane roles with offline command execution.
+const SchemaVersion = 2
 
 // Config is the whole operator configuration.
 type Config struct {
-	GitHubApp      *GitHubApp          `yaml:"github_app"`
-	Execution      Execution           `yaml:"execution"`
-	StateDirectory string              `yaml:"state_directory"`
-	Hooks          Hooks               `yaml:"hooks"`
-	NetworkBundles map[string][]string `yaml:"network_bundles"`
-	Sandboxes      map[string]Sandbox  `yaml:"sandboxes"`
-	Agents         map[string]Agent    `yaml:"agents"`
-	Projects       map[string]Project  `yaml:"projects"`
-	Flows          map[string]Flow     `yaml:"flows"`
-	Limits         Limits              `yaml:"limits"`
-	Triggers       []Trigger           `yaml:"triggers"`
-	Output         OutputPolicy        `yaml:"output"`
-	Retry          Retry               `yaml:"retry"`
-	StallTimeout   time.Duration       `yaml:"stall_timeout"`
-	Version        int                 `yaml:"version"`
+	GitHubApp      *GitHubApp         `yaml:"github_app"`
+	Execution      Execution          `yaml:"execution"`
+	StateDirectory string             `yaml:"state_directory"`
+	Sandboxes      map[string]Sandbox `yaml:"sandboxes"`
+	Agents         map[string]Agent   `yaml:"agents"`
+	Projects       map[string]Project `yaml:"projects"`
+	Flows          map[string]Flow    `yaml:"flows"`
+	Limits         Limits             `yaml:"limits"`
+	Output         OutputPolicy       `yaml:"output"`
+	StallTimeout   time.Duration      `yaml:"stall_timeout"`
+	Version        int                `yaml:"version"`
 }
 
 // GitHubApp contains only public identifiers. Its private key is a named vault credential.
@@ -44,31 +37,8 @@ type GitHubApp struct {
 // Limits caps concurrency. Zero means unset (the defaults apply).
 type Limits struct {
 	PerProject        map[string]int `yaml:"per_project"`
-	PerRuntime        map[string]int `yaml:"per_runtime"`
 	MaxConcurrentRuns int            `yaml:"max_concurrent_runs"`
 	PerRepo           int            `yaml:"per_repo"`
-}
-
-// Retry shapes the backoff min(base * 2^(attempt-1), max).
-type Retry struct {
-	BaseDelay   time.Duration `yaml:"base_delay"`
-	MaxDelay    time.Duration `yaml:"max_delay"`
-	MaxAttempts int           `yaml:"max_attempts"`
-}
-
-// Hook runs a command, without a shell, around a stage. Hooks are operator configuration and never come from a repo.
-type Hook struct {
-	Command []string      `yaml:"command"`
-	Timeout time.Duration `yaml:"timeout"`
-}
-
-// Hooks are the lifecycle hook points of design 5.6.
-type Hooks struct {
-	BeforeStage  *Hook `yaml:"before_stage"`
-	AfterStage   *Hook `yaml:"after_stage"`
-	OnFail       *Hook `yaml:"on_fail"`
-	OnDone       *Hook `yaml:"on_done"`
-	BeforeRemove *Hook `yaml:"before_remove"`
 }
 
 // OutputPolicy decides which typed output requests Mint applies (design 5.7).
@@ -83,10 +53,8 @@ type OutputPolicy struct {
 
 // Sandbox is a named, generic sandbox definition. It is compiled into runtime and agent settings.
 type Sandbox struct {
-	Credentials map[string][]string `yaml:"credentials"`
-	Filesystem  Filesystem          `yaml:"filesystem"`
-	Network     Network             `yaml:"network"`
-	Limits      SandboxLimits       `yaml:"limits"`
+	Filesystem Filesystem    `yaml:"filesystem"`
+	Limits     SandboxLimits `yaml:"limits"`
 }
 
 // Filesystem lists the paths a session may read or write.
@@ -94,13 +62,6 @@ type Filesystem struct {
 	ReadOnly  []string `yaml:"readonly"`
 	ReadWrite []string `yaml:"readwrite"`
 	Denied    []string `yaml:"denied"`
-}
-
-// Network is the egress definition: named bundles plus explicit hosts. Blocked hosts override allowed ones.
-type Network struct {
-	Bundles      []string `yaml:"bundles"`
-	AllowedHosts []string `yaml:"allowed_hosts"`
-	BlockedHosts []string `yaml:"blocked_hosts"`
 }
 
 // SandboxLimits bound one session.
@@ -123,8 +84,6 @@ type Agent struct {
 	Fallback   string           `yaml:"fallback"`
 	Credential string           `yaml:"credential"`
 	Tools      []string         `yaml:"tools"`
-	Args       []string         `yaml:"args"`
-	Resume     bool             `yaml:"resume"`
 }
 
 // Execution selects a certified offline backend, never an online agent container.
@@ -140,11 +99,10 @@ type Execution struct {
 	StoragePath string            `yaml:"storage_path"`
 }
 
-// Project binds a repository to a runtime, a sandbox, trusted senders and an integration strategy.
+// Project binds a repository to a sandbox and trusted senders, and lists its prepare commands and checks.
 type Project struct {
 	Output  *OutputPolicy `yaml:"output"`
 	Repo    string        `yaml:"repo"`
-	RunsOn  string        `yaml:"runs_on"`
 	Sandbox string        `yaml:"sandbox"`
 	Senders []Sender      `yaml:"senders"`
 	// Prepare lists operator-authored commands that a `prepare` stage runs online on the host before the offline
@@ -173,16 +131,6 @@ type Check struct {
 	Name    string   `yaml:"name"`
 	RunsOn  string   `yaml:"runs_on"`
 	Command []string `yaml:"command"`
-}
-
-// Trigger routes an event to a project.
-type Trigger struct {
-	Source  string `yaml:"source"`
-	Kind    string `yaml:"kind"`
-	Label   string `yaml:"label"`
-	Mention string `yaml:"mention"`
-	To      string `yaml:"to"`
-	Project string `yaml:"project"`
 }
 
 // Flow is a named graph of stages.

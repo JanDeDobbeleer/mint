@@ -8,9 +8,6 @@ func (c *Config) validateGitHubApp(p *problems) {
 	if c.GitHubApp == nil {
 		return
 	}
-	if c.Version != DaemonVersion {
-		p.add("github_app", "GitHub App settings require version 2")
-	}
 	if !appIssuerPattern.MatchString(c.GitHubApp.Issuer) {
 		p.add("github_app.issuer", "requires the App client ID or application ID, not a secret")
 	}

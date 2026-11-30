@@ -107,7 +107,7 @@ ProcessContainer is process-level isolation on the **host kernel**. A previous s
 It is re-enabled only for Windows checks, under these conditions:
 
 - **Execution is gated by the maintainer's label.** Nothing runs without it. External senders can never start a Windows check.
-- Windows checks run for **maintainer trust only** (the existing `windows-sandbox` validation rule already says this).
+- Windows checks run for **maintainer trust only**: configuration validation rejects a project that uses one while listing a non-maintainer sender.
 - **No network** for the check, no secrets in its environment, and the workspace is read-only.
 - The risk is stated here and in `SECURITY.md`: agent-written test code could reach named pipes your user can open, and a kernel exploit would reach the host. If external contributors ever need to trigger Windows checks, switch to a VM (see below).
 
@@ -182,8 +182,9 @@ Limits, stated plainly:
 2. **Done.** Helper opt-in field `accept_host_isolation`, executor resolves host tools on the trusted PATH and grants them read-only, opt-in smoke test passes with a real `go test`, and the named-pipe probe is recorded above.
 3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
 4. **Done.** Removed `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode, `environment` (with `mint image` and the workflow Prepare hook), the run `journal`, the merge `integration` gate and the `schedule` parser, replaced by the label claim and `publish.Push` (see "Run lifecycle").
-5. **Open: drop the legacy v1 config schema.** Nothing can run it any more (the daemon refuses v1 and the interactive mode is gone), but `config` still parses it, along with its example and about half of its tests.
+5. **Done.** Dropped the legacy v1 config schema: `version: 2` is the only accepted value, and hooks, network bundles, sandbox network and credentials, global triggers, retry, per-runtime limits, `runs_on` on a project, agent `args` and `resume`, config reload and the legacy example are gone. The execution backend is now required instead of defaulting to the weakly isolated `processcontainer`.
 6. **Open: trim the flow engine.** Durable checkpoints, resume, `wait` stages and `ErrRetry` are now unreachable from the daemon. `mint run` still exercises some of them locally.
 7. **Open: decide the fate of `mint run`, `state` and the PAT publishing path** (`action/github`, `identity` PAT). They serve a local one-shot run that the daemon does not need.
 8. **Open: startup sweep** of leftover Mint-named WSLC containers after a crash.
 9. **Open:** the merge-only parts of the `githubtest` fixture (`/merges`, merge modes) have no users.
+10. **Open: the v1 policy compiler is dead.** `copilot.CompilePolicy`, `core.Policy`/`NetPolicy` and `AgentRequest.Policy` have no production caller since the config no longer produces a `core.Policy`.

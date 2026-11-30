@@ -67,7 +67,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "mint.example.yaml"))
 	require.NoError(t, err)
-	cfg, err := config.Parse(data, "mint.yaml", config.Options{Daemon: true})
+	cfg, err := config.Parse(data, "mint.yaml", config.Options{})
 	require.NoError(t, err)
 	project := cfg.Projects["example"]
 	project.Repo, project.RepositoryID = "github.com/acme/mint", 1

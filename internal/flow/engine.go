@@ -171,7 +171,7 @@ type Engine struct {
 }
 
 func New(ctx context.Context, options Options) (*Engine, error) {
-	if options.Config == nil || options.Config.Version != config.DaemonVersion {
+	if options.Config == nil || options.Config.Version != config.SchemaVersion {
 		return nil, errors.New("split-plane flows require version 2 configuration")
 	}
 	if options.Run != "" {
@@ -239,20 +239,6 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		options: options, project: project, flow: graph, start: start, baseline: baseline,
 		validator: handoff.NewValidator(),
 	}
-	if options.Durable {
-		hooks := options.Config.Hooks
-		for _, hook := range []*config.Hook{hooks.BeforeStage, hooks.AfterStage, hooks.OnFail, hooks.OnDone, hooks.BeforeRemove} {
-			if hook == nil {
-				continue
-			}
-			if len(hook.Command) == 0 || options.Config.Execution.Commands[hook.Command[0]] == "" {
-				return nil, errors.New("lifecycle hook requires an explicitly approved offline executable")
-			}
-			if err := engine.preflightExecution(ctx, project.Sandbox); err != nil {
-				return nil, err
-			}
-		}
-	}
 	names, err := AgentNames(options.Config, options.Flow)
 	if err != nil {
 		return nil, err
@@ -262,7 +248,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		if _, err := options.Config.AgentPolicy(name); err != nil {
 			return nil, err
 		}
-		if _, ok := profilePrompt(profile.Prompt); !ok || profile.Resume || profile.Adapter != "copilot" {
+		if _, ok := profilePrompt(profile.Prompt); !ok || profile.Adapter != "copilot" {
 			return nil, errors.New("local controllers require the Copilot adapter, built-in prompts, and fresh sessions")
 		}
 		if profile.ToolPolicy().Allows(core.ToolExec) {
@@ -281,7 +267,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 			if _, err := options.Config.AgentPolicy(stage.Agent); err != nil {
 				return nil, err
 			}
-			if _, ok := profilePrompt(profile.Prompt); !ok || profile.Resume || len(stage.With) != 0 {
+			if _, ok := profilePrompt(profile.Prompt); !ok || len(stage.With) != 0 {
 				return nil, errors.New("local controllers require a built-in prompt, fresh sessions, and no stage parameters")
 			}
 			if profile.ToolPolicy().Allows(core.ToolExec) {
@@ -639,9 +625,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		}
 		var message *a2a.Message
 		var err error
-		if err = e.hook(ctx, e.options.Config.Hooks.BeforeStage, stageName); err != nil {
-			return e.finish(a2a.TaskStateFailed, err)
-		}
 		if stage.Wait != "" {
 			if e.result.WaitSince == nil {
 				e.result.WaitSince = make(map[string]time.Time)
@@ -672,9 +655,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		}
 		if message != nil {
 			previous = message
-		}
-		if err == nil {
-			err = e.hook(ctx, e.options.Config.Hooks.AfterStage, stageName)
 		}
 		if err != nil {
 			if errors.Is(err, ErrInputRequired) {
@@ -708,9 +688,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 				}
 				continue
 			}
-			if hookErr := e.hook(ctx, e.options.Config.Hooks.OnFail, stageName); hookErr != nil {
-				err = errors.Join(err, hookErr)
-			}
 			return e.finish(a2a.TaskStateFailed, err)
 		}
 		e.result.RetryAt, e.result.RetryStage, e.result.RetryCount = nil, "", 0
@@ -726,12 +703,6 @@ func (e *Engine) Run(ctx context.Context) (*Result, error) {
 		return e.finish(a2a.TaskStateFailed, errors.New("flow exceeded its stage budget"))
 	}
 	e.result.Stage = "done"
-	if err := e.hook(ctx, e.options.Config.Hooks.OnDone, "done"); err != nil {
-		return e.finish(a2a.TaskStateFailed, err)
-	}
-	if err := e.hook(ctx, e.options.Config.Hooks.BeforeRemove, "remove"); err != nil {
-		return e.finish(a2a.TaskStateFailed, err)
-	}
 	return e.finish(a2a.TaskStateCompleted, nil)
 }
 

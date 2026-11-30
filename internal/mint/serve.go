@@ -81,7 +81,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err != nil {
 		return err
 	}
-	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{Daemon: true})
+	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{})
 	if err != nil {
 		return err
 	}

@@ -62,7 +62,7 @@ type Supervisor struct {
 }
 
 func New(options Options) (*Supervisor, error) {
-	if options.Config == nil || options.Config.Version != config.DaemonVersion || options.Worker == nil ||
+	if options.Config == nil || options.Config.Version != config.SchemaVersion || options.Worker == nil ||
 		len(options.Sources) == 0 || len(options.Sources) > 256 {
 		return nil, errors.New("daemon requires split-plane configuration, sources and a worker")
 	}
@@ -187,7 +187,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	retryAt := make(map[string]time.Time)
 	retryDelay := make(map[string]time.Duration)
 	blocked := make(map[string]bool)
-	projects, repositories, runtimes := make(map[string]int), make(map[string]int), make(map[string]int)
+	projects, repositories := make(map[string]int), make(map[string]int)
 	var pending []Job
 	enqueue := func(job Job) error {
 		for index := range pending {
@@ -214,7 +214,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		active[job.Key] = job
 		projects[job.Project]++
 		repositories[project.Repo]++
-		runtimes[project.RunsOn]++
 		s.set(job, "working")
 		group.Go(func() {
 			defer jobCancel()
@@ -227,9 +226,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			job := pending[index]
 			project := s.options.Config.Projects[job.Project]
 			projectLimit := s.options.Config.Limits.PerProject[job.Project]
-			runtimeLimit := s.options.Config.Limits.PerRuntime[project.RunsOn]
 			if _, busy := active[job.Key]; busy || (projectLimit > 0 && projects[job.Project] >= projectLimit) ||
-				repositories[project.Repo] >= repoLimit || (runtimeLimit > 0 && runtimes[project.RunsOn] >= runtimeLimit) {
+				repositories[project.Repo] >= repoLimit {
 				index++
 				continue
 			}
@@ -307,7 +305,6 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			delete(cancellations, finished.job.Key)
 			projects[finished.job.Project]--
 			repositories[project.Repo]--
-			runtimes[project.RunsOn]--
 			if finished.state == "" {
 				finished.state = "failed"
 			}

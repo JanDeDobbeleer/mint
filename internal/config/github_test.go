@@ -14,10 +14,10 @@ func appExample(t *testing.T) string {
 }
 
 func TestAppIdentifiersAreOptionalAndRequireExplicitScope(t *testing.T) {
-	legacy, err := Parse([]byte(daemonExample(t)), "mint.yaml", Options{Daemon: true})
+	legacy, err := Parse([]byte(daemonExample(t)), "mint.yaml", Options{})
 	require.NoError(t, err)
 	require.Nil(t, legacy.GitHubApp)
-	cfg, err := Parse([]byte(appExample(t)), "mint.yaml", Options{Daemon: true})
+	cfg, err := Parse([]byte(appExample(t)), "mint.yaml", Options{})
 	require.NoError(t, err)
 	require.Equal(t, "Iv1.example", cfg.GitHubApp.Issuer)
 	require.EqualValues(t, 42, cfg.GitHubApp.InstallationID)
@@ -32,23 +32,23 @@ func TestAppIdentifiersAreOptionalAndRequireExplicitScope(t *testing.T) {
 		{"repository_id: 123", "repository_id: 0"},
 		{"credential: copilot-token", "credential: github-app-private-key"},
 	} {
-		_, err := Parse([]byte(strings.Replace(appExample(t), replacement.old, replacement.new, 1)), "mint.yaml", Options{Daemon: true})
+		_, err := Parse([]byte(strings.Replace(appExample(t), replacement.old, replacement.new, 1)), "mint.yaml", Options{})
 		require.Error(t, err)
 	}
 	_, err = Parse([]byte("version: 1\ngithub_app:\n  issuer: '123'\n  installation_id: 42\n"), "mint.yaml", Options{})
-	require.ErrorContains(t, err, "require version 2")
+	require.ErrorContains(t, err, "version: must be 2 (got 1)")
 }
 
 func TestAppRejectsSecretsAndDuplicateRepositoryIDs(t *testing.T) {
 	data := strings.Replace(appExample(t), "issuer: Iv1.example", "issuer: github_pat_never_echo_this_credential", 1)
-	_, err := Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+	_, err := Parse([]byte(data), "mint.yaml", Options{})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "never_echo_this_credential")
 	data = strings.Replace(appExample(t), "issuer: Iv1.example", "issuer: Iv1.example\n  private_key: never_echo_this_value", 1)
-	_, err = Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+	_, err = Parse([]byte(data), "mint.yaml", Options{})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "never_echo_this_value")
-	data = strings.Replace(appExample(t), "projects:\n", "projects:\n  other:\n    repo: github.com/owner/other\n    repository_id: 123\n    runs_on: mxc\n    sandbox: build\n", 1)
-	_, err = Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+	data = strings.Replace(appExample(t), "projects:\n", "projects:\n  other:\n    repo: github.com/owner/other\n    repository_id: 123\n    sandbox: build\n", 1)
+	_, err = Parse([]byte(data), "mint.yaml", Options{})
 	require.ErrorContains(t, err, "repository_id: already used")
 }

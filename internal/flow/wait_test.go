@@ -50,22 +50,3 @@ func TestDurableWaitParksAndResumesTheClaimedRun(t *testing.T) {
 		t.Fatal("satisfied wait did not resume the same claimed run")
 	}
 }
-
-func TestAfterStageHookFailureFailsCompletedWait(t *testing.T) {
-	options := flowOptions(t)
-	options.Config.Flows["local"] = config.Flow{Stages: map[string]config.Stage{"approve": {Wait: "approval"}}}
-	options.Config.Hooks.AfterStage = &config.Hook{Command: []string{"go"}}
-	options.Run = strings.Repeat("a", 32)
-	options.Waiter = waitFixture(true)
-	options.Durable = true
-	executor := options.Executor.(*checkExecutor)
-	executor.fail = 1
-	engine, err := New(t.Context(), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := engine.Run(t.Context())
-	if err == nil || result.Task.Status.State != a2a.TaskStateFailed {
-		t.Fatal("failing after-stage hook was ignored")
-	}
-}

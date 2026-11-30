@@ -58,18 +58,6 @@ func Route(cfg *config.Config, project string, event core.Event) ([]Job, error) 
 			(len(on.From) != 0 && !slices.Contains(on.From, event.Sender.ID) && !slices.Contains(on.From, "github:"+event.Sender.ID)) {
 			continue
 		}
-		allowed := len(cfg.Triggers) == 0
-		for _, trigger := range cfg.Triggers {
-			if trigger.Project == project && trigger.Source == event.Source &&
-				(trigger.Kind == "" || trigger.Kind == event.Kind) &&
-				(trigger.Label == "" || slices.Contains(labels, trigger.Label)) &&
-				(trigger.Mention == "" || strings.Contains(event.Body, trigger.Mention)) {
-				allowed = true
-			}
-		}
-		if !allowed {
-			continue
-		}
 		jobs = append(jobs, Job{Key: project + ":" + name + ":" + event.Thread.Key,
 			Project: project, Flow: name, Trust: trust, Event: event})
 	}

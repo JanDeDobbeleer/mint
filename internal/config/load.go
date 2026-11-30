@@ -25,11 +25,9 @@ const FileName = "mint.yaml"
 const maxFileSize = 1 << 20
 
 // Options name the extension points the configuration may refer to. The config package does not import agents
-// or runtimes (design principle 5); the caller passes the registered names. Nil fields use the built-ins.
+// (design principle 5); the caller passes the registered names. A nil field uses the built-ins.
 type Options struct {
 	Adapters []string
-	Runtimes []string
-	Daemon   bool
 }
 
 func (o Options) adapters() []string {
@@ -37,13 +35,6 @@ func (o Options) adapters() []string {
 		return []string{"copilot"}
 	}
 	return o.Adapters
-}
-
-func (o Options) runtimes() []string {
-	if o.Runtimes == nil {
-		return []string{"mxc", "container", "windows-sandbox"}
-	}
-	return o.Runtimes
 }
 
 // DefaultPath is where mint.yaml lives inside the configuration directory.
@@ -141,49 +132,18 @@ func (o *OnFail) UnmarshalYAML(n *yaml.Node) error {
 	return n.Decode((*plain)(o))
 }
 
-// Built-in sandbox profiles. Operators may redefine them under sandboxes.
-func builtinSandboxes() map[string]Sandbox {
-	network := Network{Bundles: []string{"github", "copilot"}}
-	return map[string]Sandbox{"default": {Network: network}, "readonly": {Network: network}}
-}
-
 func (c *Config) applyDefaults() {
 	if c.StallTimeout == 0 {
 		c.StallTimeout = 5 * time.Minute
 	}
-	if c.Retry.BaseDelay == 0 {
-		c.Retry.BaseDelay = 10 * time.Second
-	}
-	if c.Retry.MaxDelay == 0 {
-		c.Retry.MaxDelay = 5 * time.Minute
-	}
-	if c.Retry.MaxAttempts == 0 {
-		c.Retry.MaxAttempts = 5
-	}
 	if c.Limits.MaxConcurrentRuns == 0 {
 		c.Limits.MaxConcurrentRuns = 1
 	}
-	sandboxes := builtinSandboxes()
-	if c.Version == DaemonVersion {
-		sandboxes = map[string]Sandbox{"default": {}, "readonly": {}}
-		if c.Execution.Backend == "" {
-			c.Execution.Backend = "processcontainer"
-		}
-	}
+	// Built-in sandbox profiles. Operators may redefine them under sandboxes.
+	sandboxes := map[string]Sandbox{"default": {}, "readonly": {}}
 	maps.Copy(sandboxes, c.Sandboxes)
 	c.Sandboxes = sandboxes
-	for _, h := range []*Hook{c.Hooks.BeforeStage, c.Hooks.AfterStage, c.Hooks.OnFail, c.Hooks.OnDone, c.Hooks.BeforeRemove} {
-		if h != nil && h.Timeout == 0 {
-			h.Timeout = time.Minute
-		}
-	}
 	for name, p := range c.Projects {
-		if p.RunsOn == "" {
-			p.RunsOn = "container"
-			if c.Version == DaemonVersion {
-				p.RunsOn = "mxc"
-			}
-		}
 		if p.Sandbox == "" {
 			p.Sandbox = "default"
 		}
@@ -217,23 +177,16 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 func (c *Config) validate(opts Options) []error {
 	var p problems
-	if c.Version != SupportedVersion && c.Version != DaemonVersion {
-		p.add("version", "must be %d or %d (got %d)", SupportedVersion, DaemonVersion, c.Version)
+	if c.Version != SchemaVersion {
+		p.add("version", "must be %d (got %d)", SchemaVersion, c.Version)
 	}
-	if opts.Daemon && c.Version != DaemonVersion {
-		p.add("version", "daemon execution requires version %d; legacy profiles cannot run", DaemonVersion)
-	}
-	if c.Version == DaemonVersion {
-		c.validateExecution(&p)
-	}
+	c.validateExecution(&p)
 	c.validateGitHubApp(&p)
-	c.validateNetwork(&p)
 	c.validateSandboxes(&p)
 	c.validateAgents(&p, opts)
-	c.validateProjects(&p, opts)
-	c.validateTriggers(&p)
+	c.validateProjects(&p)
 	c.validateFlows(&p)
-	c.validateOperations(&p, opts)
+	c.validateOperations(&p)
 	return p
 }
 
@@ -245,52 +198,11 @@ func nameOK(p *problems, path, name string) bool {
 	return true
 }
 
-func (c *Config) validateNetwork(p *problems) {
-	for _, name := range sortedKeys(c.NetworkBundles) {
-		path := "network_bundles." + name
-		nameOK(p, path, name)
-		if len(c.NetworkBundles[name]) == 0 {
-			p.add(path, "a bundle needs at least one host")
-		}
-		for _, h := range c.NetworkBundles[name] {
-			if !ValidHost(h) {
-				p.add(path, "%q is not a valid host name", h)
-			}
-		}
-	}
-}
-
 func (c *Config) validateSandboxes(p *problems) {
 	for _, name := range sortedKeys(c.Sandboxes) {
 		s := c.Sandboxes[name]
 		path := "sandboxes." + name
 		nameOK(p, path, name)
-		for _, b := range s.Network.Bundles {
-			if _, ok := c.bundle(b); !ok {
-				p.add(path+".network.bundles", "unknown bundle %q", b)
-			}
-		}
-		for field, hosts := range map[string][]string{"allowed_hosts": s.Network.AllowedHosts, "blocked_hosts": s.Network.BlockedHosts} {
-			for _, h := range hosts {
-				if !ValidHost(h) {
-					p.add(path+".network."+field, "%q is not a valid host name", h)
-				}
-			}
-		}
-		for _, cred := range sortedKeys(s.Credentials) {
-			if !credentialKnown(cred) {
-				p.add(path+".credentials", "unknown credential name %q", cred)
-			}
-			for _, h := range s.Credentials[cred] {
-				if !ValidHost(h) || strings.HasPrefix(h, "*.") {
-					p.add(path+".credentials."+cred, "%q must be an exact host name", h)
-				}
-			}
-		}
-		if c.Version == DaemonVersion && (len(s.Credentials) != 0 || len(s.Network.Bundles) != 0 ||
-			len(s.Network.AllowedHosts) != 0 || len(s.Network.BlockedHosts) != 0) {
-			p.add(path, "offline command sandboxes cannot contain credentials or network rules")
-		}
 		for field, paths := range map[string][]string{"readonly": s.Filesystem.ReadOnly, "readwrite": s.Filesystem.ReadWrite, "denied": s.Filesystem.Denied} {
 			for _, fp := range paths {
 				if fp == "" || strings.Contains(fp, "\x00") {
@@ -323,46 +235,35 @@ func (c *Config) validateAgents(p *problems, opts Options) {
 		if _, ok := c.Sandboxes[a.Sandbox]; !ok {
 			p.add(path+".sandbox", "unknown sandbox profile %q", a.Sandbox)
 		}
-		if c.Version == DaemonVersion {
-			if a.Credential == "github-app-private-key" {
-				p.add(path+".credential", "App private keys cannot be controller credentials")
-			}
-			if err := a.ToolPolicy().Validate(); err != nil {
-				p.add(path, "%s", err)
-			}
-			if len(a.Args) != 0 {
-				p.add(path+".args", "daemon controllers do not accept CLI permission overrides")
-			}
-		} else if !slices.Contains([]string{"", "new", "reuse", "reuse-readonly"}, a.Workspace) {
-			p.add(path+".workspace", "must be new, reuse or reuse-readonly")
+		if a.Credential == "github-app-private-key" {
+			p.add(path+".credential", "App private keys cannot be controller credentials")
+		}
+		if err := a.ToolPolicy().Validate(); err != nil {
+			p.add(path, "%s", err)
 		}
 		if a.Credential != "" && !credentialKnown(a.Credential) {
 			p.add(path+".credential", "unknown credential name %q", a.Credential)
 		}
-		for _, list := range [][]string{a.Tools, a.Args} {
-			if slices.Contains(list, "") {
-				p.add(path, "tools and args cannot contain empty entries")
-			}
+		if slices.Contains(a.Tools, "") {
+			p.add(path, "tools cannot contain empty entries")
 		}
 		if a.Fallback != "" {
 			if _, ok := c.Agents[a.Fallback]; !ok {
 				p.add(path+".fallback", "unknown agent profile %q", a.Fallback)
 			}
 			c.checkFallbackCycle(p, name)
-			if c.Version == DaemonVersion {
-				fallback := c.Agents[a.Fallback]
-				for _, tool := range fallback.Tools {
-					if !a.ToolPolicy().Allows(tool) {
-						p.add(path+".fallback", "fallback cannot add a capability")
-						break
-					}
+			fallback := c.Agents[a.Fallback]
+			for _, tool := range fallback.Tools {
+				if !a.ToolPolicy().Allows(tool) {
+					p.add(path+".fallback", "fallback cannot add a capability")
+					break
 				}
-				if fallback.Network != a.Network || fallback.Workspace != a.Workspace {
-					p.add(path+".fallback", "fallback must retain the network and workspace role")
-				}
-				if fallback.Sandbox != a.Sandbox {
-					p.add(path+".fallback", "fallback must retain the offline execution sandbox")
-				}
+			}
+			if fallback.Network != a.Network || fallback.Workspace != a.Workspace {
+				p.add(path+".fallback", "fallback must retain the network and workspace role")
+			}
+			if fallback.Sandbox != a.Sandbox {
+				p.add(path+".fallback", "fallback must retain the offline execution sandbox")
 			}
 		}
 	}
@@ -384,7 +285,7 @@ var (
 	senderSchemes = []string{"github:", "github-id:", "email:", "whatsapp:"}
 )
 
-func (c *Config) validateProjects(p *problems, opts Options) {
+func (c *Config) validateProjects(p *problems) {
 	repos := map[string]string{}
 	ids := map[int64]string{}
 	for _, name := range sortedKeys(c.Projects) {
@@ -395,9 +296,6 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 			p.add(path+".repository_id", "App projects require a positive numeric repository ID")
 		}
 		if pr.RepositoryID > 0 {
-			if c.Version != DaemonVersion {
-				p.add(path+".repository_id", "repository IDs require version 2")
-			}
 			if other, exists := ids[pr.RepositoryID]; exists {
 				p.add(path+".repository_id", "already used by project %q", other)
 			}
@@ -409,12 +307,6 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 			p.add(path+".repo", "already used by project %q", other)
 		} else {
 			repos[strings.ToLower(pr.Repo)] = name
-		}
-		if !slices.Contains(opts.runtimes(), pr.RunsOn) {
-			p.add(path+".runs_on", "unknown runtime %q (available: %s)", pr.RunsOn, strings.Join(opts.runtimes(), ", "))
-		}
-		if c.Version == DaemonVersion && pr.RunsOn != "mxc" {
-			p.add(path+".runs_on", "split-plane command execution requires mxc")
 		}
 		if _, ok := c.Sandboxes[pr.Sandbox]; !ok {
 			p.add(path+".sandbox", "unknown sandbox profile %q", pr.Sandbox)
@@ -431,9 +323,6 @@ func (c *Config) validateProjects(p *problems, opts Options) {
 			}
 			if s.Trust != "maintainer" && s.Trust != "customer" {
 				p.add(sp+".trust", "must be maintainer or customer")
-			}
-			if pr.RunsOn == "windows-sandbox" && s.Trust != "maintainer" {
-				p.add(sp+".trust", "the windows-sandbox runtime accepts maintainer senders only (the host is not a strong boundary)")
 			}
 		}
 		for i, ch := range pr.Checks {
@@ -514,20 +403,6 @@ func validateOutput(p *problems, path string, o OutputPolicy) {
 	}
 }
 
-func (c *Config) validateTriggers(p *problems) {
-	for i, t := range c.Triggers {
-		path := fmt.Sprintf("triggers[%d]", i)
-		if !slices.Contains([]string{"github", "email", "whatsapp", "cron"}, t.Source) {
-			p.add(path+".source", "must be github, email, whatsapp or cron")
-		}
-		if t.Project != "auto" && t.Project != "by-sender" {
-			if _, ok := c.Projects[t.Project]; !ok {
-				p.add(path+".project", "must be auto, by-sender or the name of a project")
-			}
-		}
-	}
-}
-
 func (c *Config) validateFlows(p *problems) {
 	for _, name := range sortedKeys(c.Flows) {
 		f := c.Flows[name]
@@ -536,7 +411,7 @@ func (c *Config) validateFlows(p *problems) {
 		if f.On.Source == "" {
 			p.add(path+".on", "a flow needs a source")
 		}
-		if c.Version == DaemonVersion && f.On.Source == "github" && f.On.Label == "" {
+		if f.On.Source == "github" && f.On.Label == "" {
 			p.add(path+".on.label", "a GitHub flow needs a trigger label: Mint consumes it when it claims a run, and re-applying it starts a new run")
 		}
 		if len(f.Stages) == 0 {
@@ -609,28 +484,13 @@ func hasNextCycle(f Flow, start string) bool {
 	return false
 }
 
-func (c *Config) validateOperations(p *problems, opts Options) {
+func (c *Config) validateOperations(p *problems) {
 	if c.StallTimeout < 0 {
 		p.add("stall_timeout", "cannot be negative")
-	}
-	r := c.Retry
-	if r.BaseDelay < 0 || r.MaxDelay < r.BaseDelay || r.MaxAttempts < 0 {
-		p.add("retry", "base_delay must not exceed max_delay, and nothing can be negative")
 	}
 	l := c.Limits
 	if l.MaxConcurrentRuns < 0 || l.PerRepo < 0 {
 		p.add("limits", "limits cannot be negative")
-	}
-	for _, k := range sortedKeys(l.PerRuntime) {
-		if !slices.Contains(opts.runtimes(), k) {
-			p.add("limits.per_runtime."+k, "unknown runtime")
-		}
-		if l.PerRuntime[k] < 1 {
-			p.add("limits.per_runtime."+k, "must be at least 1")
-		}
-	}
-	if l.PerRuntime["windows-sandbox"] > 1 {
-		p.add("limits.per_runtime.windows-sandbox", "the host sandbox runs one session at a time")
 	}
 	for _, k := range sortedKeys(l.PerProject) {
 		if _, ok := c.Projects[k]; !ok {
@@ -638,18 +498,6 @@ func (c *Config) validateOperations(p *problems, opts Options) {
 		}
 		if l.PerProject[k] < 1 {
 			p.add("limits.per_project."+k, "must be at least 1")
-		}
-	}
-	for name, h := range map[string]*Hook{"before_stage": c.Hooks.BeforeStage, "after_stage": c.Hooks.AfterStage,
-		"on_fail": c.Hooks.OnFail, "on_done": c.Hooks.OnDone, "before_remove": c.Hooks.BeforeRemove} {
-		if h == nil {
-			continue
-		}
-		if len(h.Command) == 0 || h.Command[0] == "" {
-			p.add("hooks."+name+".command", "a hook needs a command (an argument list, run without a shell)")
-		}
-		if h.Timeout < 0 {
-			p.add("hooks."+name+".timeout", "cannot be negative")
 		}
 	}
 	validateOutput(p, "output", c.Output)

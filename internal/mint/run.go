@@ -174,7 +174,7 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if err != nil {
 		return errors.New("cannot bind the loaded configuration")
 	}
-	cfg, err := daemonconfig.Parse(configData, "mint.yaml", daemonconfig.Options{Daemon: true})
+	cfg, err := daemonconfig.Parse(configData, "mint.yaml", daemonconfig.Options{})
 	if err != nil {
 		return err
 	}

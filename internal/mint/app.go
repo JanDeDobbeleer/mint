@@ -80,7 +80,7 @@ func appCommand(args []string, e credsEnv) error {
 	if err != nil {
 		return errors.New("cannot read the App configuration")
 	}
-	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{Daemon: true})
+	cfg, err := daemonconfig.Parse(data, "mint.yaml", daemonconfig.Options{})
 	if err != nil {
 		return err
 	}

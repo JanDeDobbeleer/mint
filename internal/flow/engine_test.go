@@ -51,7 +51,7 @@ func flowOptions(t *testing.T) Options {
 	t.Helper()
 	data, err := os.ReadFile("../../docs/mint.example.yaml")
 	require.NoError(t, err)
-	cfg, err := config.Parse(data, "mint.yaml", config.Options{Daemon: true})
+	cfg, err := config.Parse(data, "mint.yaml", config.Options{})
 	require.NoError(t, err)
 	cfg.Sandboxes["build"] = config.Sandbox{}
 	workspace := t.TempDir()
@@ -357,7 +357,7 @@ func TestConfigRejectsNonFiniteLimitsAndFallbackFilesystemEscalation(t *testing.
 	require.NoError(t, err)
 	for _, value := range []string{".nan", ".inf", "-.inf"} {
 		modified := strings.Replace(string(data), "wall_clock: 30m", "wall_clock: 30m\n      cpus: "+value, 1)
-		_, err := config.Parse([]byte(modified), "mint.yaml", config.Options{Daemon: true})
+		_, err := config.Parse([]byte(modified), "mint.yaml", config.Options{})
 		require.Error(t, err)
 	}
 }

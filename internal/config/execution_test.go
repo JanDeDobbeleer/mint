@@ -17,7 +17,7 @@ func daemonExample(t *testing.T) string {
 }
 
 func TestDaemonExampleUsesOfflineExecutionAndSeparatedRoles(t *testing.T) {
-	cfg, err := Parse([]byte(daemonExample(t)), "mint.yaml", Options{Daemon: true})
+	cfg, err := Parse([]byte(daemonExample(t)), "mint.yaml", Options{})
 	require.NoError(t, err)
 	reader, err := cfg.AgentPolicy("analyst")
 	require.NoError(t, err)
@@ -34,31 +34,30 @@ func TestDaemonExampleUsesOfflineExecutionAndSeparatedRoles(t *testing.T) {
 
 func TestWSLCApprovesAbsoluteGuestCommandsWithoutHostPathFallback(t *testing.T) {
 	data := daemonExample(t)
-	cfg, err := Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+	cfg, err := Parse([]byte(data), "mint.yaml", Options{})
 	require.NoError(t, err)
 	require.Equal(t, "/usr/local/go/bin/go", cfg.Execution.Commands["go"])
 	for _, command := range []string{"usr/local/go", "/bin/../bin/sh", `/bin\sh`} {
 		invalid := strings.Replace(data, "go: /usr/local/go/bin/go", "go: "+command, 1)
-		_, err := Parse([]byte(invalid), "mint.yaml", Options{Daemon: true})
+		_, err := Parse([]byte(invalid), "mint.yaml", Options{})
 		require.Error(t, err)
 	}
 }
 
 func TestDaemonRejectsLegacyPolicyAndCapabilityEscalation(t *testing.T) {
-	_, err := Parse([]byte("version: 1\n"), "mint.yaml", Options{Daemon: true})
-	require.ErrorContains(t, err, "legacy profiles cannot run")
+	_, err := Parse([]byte("version: 1\n"), "mint.yaml", Options{})
+	require.ErrorContains(t, err, "version: must be 2 (got 1)")
 	for _, replacement := range []struct{ old, new string }{
 		{"network: disabled", "network: enabled"},
 		{"[mint_read, mint_fetch, mint_finish]", "[mint_read, mint_exec, mint_finish]"},
 		{"[mint_read, mint_edit, mint_exec, mint_finish]", "[mint_read, mint_fetch, mint_exec, mint_finish]"},
 		{"tools: [mint_read, mint_fetch, mint_finish]", "tools: [mint_read, mint_fetch, mint_finish]\n    args: [--yolo]"},
-		{"runs_on: mxc", "runs_on: container"},
 		{"sandbox: build\n    tools", "sandbox: build\n    fallback: analyst\n    tools"},
 		{"  build:\n", "  build:\n    network:\n      allowed_hosts: [example.com]\n"},
 	} {
 		data := strings.Replace(daemonExample(t), replacement.old, replacement.new, 1)
 		require.NotEqual(t, daemonExample(t), data)
-		_, err := Parse([]byte(data), "mint.yaml", Options{Daemon: true})
+		_, err := Parse([]byte(data), "mint.yaml", Options{})
 		require.Error(t, err)
 	}
 }
@@ -77,7 +76,7 @@ func TestWindowsChecksRunOnTheHostOnlyWhenAcceptedAndMaintainerGated(t *testing.
 	withHost := strings.Replace(base, exampleExecution, exampleExecution+hostBlock, 1)
 	withWindows := strings.Replace(withHost, exampleCheck, exampleCheck+windowsCheck, 1)
 
-	cfg, err := Parse([]byte(withWindows), "mint.yaml", Options{Daemon: true})
+	cfg, err := Parse([]byte(withWindows), "mint.yaml", Options{})
 	require.NoError(t, err)
 	require.NotNil(t, cfg.Execution.Host)
 	require.True(t, cfg.Execution.Host.AcceptHostIsolation)
@@ -100,11 +99,11 @@ func TestWindowsChecksRunOnTheHostOnlyWhenAcceptedAndMaintainerGated(t *testing.
 		"customer sender": {strings.Replace(withWindows, "trust: maintainer", "trust: customer", 1), "maintainer senders only"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Parse([]byte(c.data), "mint.yaml", Options{Daemon: true})
+			_, err := Parse([]byte(c.data), "mint.yaml", Options{})
 			require.ErrorContains(t, err, c.want)
 		})
 	}
-	_, err = Parse([]byte(withHost), "mint.yaml", Options{Daemon: true})
+	_, err = Parse([]byte(withHost), "mint.yaml", Options{})
 	require.NoError(t, err, "a host block without a Windows check is allowed")
 }
 
@@ -116,7 +115,7 @@ func TestPrepareCommandsRunOnlineOnlyWhenAcceptedAndMaintainerGated(t *testing.T
 	withHost := strings.Replace(base, exampleExecution, exampleExecution+hostBlock, 1)
 	withPrepare := strings.Replace(withHost, "    checks:\n", prepareBlock+"    checks:\n", 1)
 
-	cfg, err := Parse([]byte(withPrepare), "mint.yaml", Options{Daemon: true})
+	cfg, err := Parse([]byte(withPrepare), "mint.yaml", Options{})
 	require.NoError(t, err)
 	prepare := cfg.Projects["example"].Prepare
 	require.Len(t, prepare, 1)
@@ -138,7 +137,7 @@ func TestPrepareCommandsRunOnlineOnlyWhenAcceptedAndMaintainerGated(t *testing.T
 		"too many": {strings.Replace(withPrepare, prepareBlock, prepareBlock+many, 1), "at most"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Parse([]byte(c.data), "mint.yaml", Options{Daemon: true})
+			_, err := Parse([]byte(c.data), "mint.yaml", Options{})
 			require.ErrorContains(t, err, c.want)
 		})
 	}
@@ -148,8 +147,8 @@ func TestAGitHubFlowNeedsATriggerLabelBecauseItIsTheRunClaim(t *testing.T) {
 	base := daemonExample(t)
 	const labelled = "    on: { source: github, kind: issue, label: mint-local }\n"
 	require.Contains(t, base, labelled)
-	_, err := Parse([]byte(strings.Replace(base, labelled, "    on: { source: github, kind: issue }\n", 1)), "mint.yaml", Options{Daemon: true})
+	_, err := Parse([]byte(strings.Replace(base, labelled, "    on: { source: github, kind: issue }\n", 1)), "mint.yaml", Options{})
 	require.ErrorContains(t, err, "needs a trigger label")
-	_, err = Parse([]byte(strings.Replace(base, labelled, "    on: { kind: issue, label: mint-local }\n", 1)), "mint.yaml", Options{Daemon: true})
+	_, err = Parse([]byte(strings.Replace(base, labelled, "    on: { kind: issue, label: mint-local }\n", 1)), "mint.yaml", Options{})
 	require.ErrorContains(t, err, "needs a source")
 }
