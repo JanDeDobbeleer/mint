@@ -255,28 +255,3 @@ func validateCopilotVersion(output string) error {
 	}
 	return nil
 }
-
-// ResolveCredential returns the credential Copilot authenticates with: COPILOT_GITHUB_TOKEN, else the GitHub CLI's token.
-func ResolveCredential(ctx context.Context) (core.Secret, error) {
-	if token := os.Getenv(CredentialVar); token != "" {
-		if strings.ContainsAny(token, " \t\r\n\x00") {
-			return core.Secret{}, errors.New("invalid COPILOT_GITHUB_TOKEN")
-		}
-		return core.NewSecretString(token), nil
-	}
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		return core.Secret{}, errors.New("GitHub CLI is required")
-	}
-	authCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(authCtx, gh, "auth", "token", "--hostname", "github.com").Output()
-	if err != nil {
-		return core.Secret{}, errors.New("cannot obtain Copilot authentication; set COPILOT_GITHUB_TOKEN or authenticate with 'gh auth login'")
-	}
-	token := strings.TrimSpace(string(output))
-	if token == "" || strings.ContainsAny(token, " \t\r\n\x00") {
-		return core.Secret{}, errors.New("GitHub CLI did not return a valid Copilot authentication credential")
-	}
-	return core.NewSecretString(token), nil
-}

@@ -6,58 +6,24 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestConfigurationPersistence(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      string
-		existing bool
-		legacy   bool
-	}{
-		{name: "round trip"},
-		{name: "never overwrite", existing: true, err: "never overwritten"},
-		{name: "legacy App fields ignored", legacy: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			cfg := config{Remote: "origin", Copilot: filepath.Join(dir, "copilot")}
-			if tt.existing {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte("original"), 0o600))
-			}
-			err := writeConfig(dir, cfg)
-			if tt.err != "" {
-				require.ErrorContains(t, err, tt.err)
-				if tt.existing {
-					data, readErr := os.ReadFile(filepath.Join(dir, "config.json"))
-					require.NoError(t, readErr)
-					assert.Equal(t, "original", string(data))
-				}
-				return
-			}
-			require.NoError(t, err)
-			want := cfg
-			if tt.legacy {
-				legacyKey := filepath.Join(dir, "old-key.pem")
-				data, marshalErr := json.Marshal(map[string]any{
-					"app_id":   42,
-					"key_file": legacyKey,
-					"remote":   "origin",
-					"copilot":  cfg.Copilot,
-				})
-				require.NoError(t, marshalErr)
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600))
-				want.LegacyKeyFile = legacyKey
-			}
-			got, err := readConfig(dir)
-			require.NoError(t, err)
-			assert.Equal(t, want, got)
-			data, err := os.ReadFile(filepath.Join(dir, "config.json"))
-			require.NoError(t, err)
-			assert.NotContains(t, string(data), "PRIVATE KEY")
-		})
-	}
+func TestLegacyKeyDirectoryIsStillDeniedToAgents(t *testing.T) {
+	dir := t.TempDir()
+	require.Empty(t, legacyKeyDirectory(dir), "no configuration file means nothing to deny")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte("not json"), 0o600))
+	require.Empty(t, legacyKeyDirectory(dir), "an unreadable configuration is ignored, not trusted")
+
+	keys := filepath.Join(dir, "old-keys")
+	data, err := json.Marshal(map[string]any{"app_id": 42, "key_file": filepath.Join(keys, "old-key.pem"), "remote": "origin"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600))
+	require.Equal(t, keys, legacyKeyDirectory(dir))
+
+	data, err = json.Marshal(map[string]any{"remote": "origin"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600))
+	require.Empty(t, legacyKeyDirectory(dir), "a configuration without a key file denies nothing extra")
 }

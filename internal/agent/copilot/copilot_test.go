@@ -1,7 +1,6 @@
 package copilot
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,56 +135,12 @@ func TestInstalledCopilotKnowsTheHeadlessFlags(t *testing.T) {
 	}
 }
 
-func TestApplySandboxSettingsWithCopilot(t *testing.T) {
-	binary := os.Getenv("MINT_TEST_COPILOT")
-	if binary == "" {
-		t.Skip("set MINT_TEST_COPILOT to opt into the installed CLI configuration check")
-	}
-	home := t.TempDir()
-	t.Setenv("COPILOT_HOME", home)
-	path := filepath.Join(home, "settings.json")
-	const initial = `{"theme":"dark","sandbox":{"allowDevToolAccess":false,"allowBypass":true,
-"auth":{"git":false,"gh":true},
-"credentials":{"envVars":{"GH_TOKEN":{"injectHosts":["old.example.com"]},"OTHER_TOKEN":{"injectHosts":["keep.example.com"]}}},
-"userPolicy":{"filesystem":{"readonlyPaths":["~/toolchain"],"readwritePaths":["~/build-cache"]},"network":{"allowLocalNetwork":false}}}}`
-	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
-	var stderr bytes.Buffer
-	require.NoError(t, ApplySandboxSettings(t.Context(), binary, home, os.Environ(), &stderr), stderr.String())
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	var settings map[string]any
-	require.NoError(t, json.Unmarshal(data, &settings))
-	assert.Equal(t, "dark", settings["theme"])
-	sandbox := settings["sandbox"].(map[string]any)
-	assert.Equal(t, false, sandbox["allowDevToolAccess"])
-	assert.Equal(t, map[string]any{"git": false, "gh": false}, sandbox["auth"])
-	userPolicy := sandbox["userPolicy"].(map[string]any)
-	assert.Equal(t, map[string]any{"readonlyPaths": []any{"~/toolchain"}, "readwritePaths": []any{"~/build-cache"}}, userPolicy["filesystem"])
-	assert.Equal(t, os.PathSeparator == '\\', userPolicy["network"].(map[string]any)["allowLocalNetwork"])
-	envVars := sandbox["credentials"].(map[string]any)["envVars"].(map[string]any)
-	assert.Equal(t, map[string]any{"injectHosts": []any{"github.com"}}, envVars["MINT_GIT_AUTH"])
-	assert.Equal(t, map[string]any{"injectHosts": []any{"keep.example.com"}}, envVars["OTHER_TOKEN"])
-	require.NoError(t, ApplySandboxSettings(t.Context(), binary, home, os.Environ(), &stderr), stderr.String())
-	unchanged, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, data, unchanged)
-}
-
 func checkSandboxSettingsFile(t *testing.T, binary, settings string) error {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("COPILOT_HOME", home)
 	require.NoError(t, os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0o600))
 	return CheckSandboxCredentials(t.Context(), binary, t.TempDir(), os.Environ())
-}
-
-func TestApplySandboxSettingsAgainstTheFakeCLI(t *testing.T) {
-	binary := copilottest.Binary(t)
-	home := t.TempDir()
-	t.Setenv("COPILOT_HOME", home)
-	var stderr bytes.Buffer
-	require.NoError(t, ApplySandboxSettings(t.Context(), binary, home, os.Environ(), &stderr), stderr.String())
-	require.NoError(t, CheckSandboxCredentials(t.Context(), binary, home, os.Environ()))
 }
 
 // --- Command builder ---

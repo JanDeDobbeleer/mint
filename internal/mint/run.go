@@ -247,8 +247,8 @@ func runFlow(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if home := os.Getenv("COPILOT_HOME"); filepath.IsAbs(home) {
 		denied = append(denied, home)
 	}
-	if legacy, err := readConfig(dir); err == nil && legacy.LegacyKeyFile != "" {
-		denied = append(denied, filepath.Dir(legacy.LegacyKeyFile))
+	if legacy := legacyKeyDirectory(dir); legacy != "" {
+		denied = append(denied, legacy)
 	}
 	runner := localAgentRunner{runtimePath: options.copilot, credentials: make(map[string]core.Secret)}
 	var signing core.Secret

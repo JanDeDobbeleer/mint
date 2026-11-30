@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -295,4 +296,30 @@ func TestCredsThroughRunUsesTheConfigDirectory(t *testing.T) {
 	err := Run(t.Context(), []string{"creds", "add", "copilot-token", "--password=hunter2"}, "test-version", strings.NewReader(""), &stdout, &stderr)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "hunter2")
+}
+
+// testSecretPrompter feeds scripted answers to the credential and App-enrolment prompts.
+type testSecretPrompter struct {
+	values        []string
+	buffers       [][]byte
+	messages      []string
+	confirmAnswer bool
+	confirmCalls  int
+}
+
+func (p *testSecretPrompter) password(message string) ([]byte, error) {
+	p.messages = append(p.messages, message)
+	if len(p.values) == 0 {
+		return nil, errors.New("no test secret available")
+	}
+	value := []byte(p.values[0])
+	p.values = p.values[1:]
+	p.buffers = append(p.buffers, value)
+	return value, nil
+}
+
+func (p *testSecretPrompter) confirm(message string) (bool, error) {
+	p.messages = append(p.messages, message)
+	p.confirmCalls++
+	return p.confirmAnswer, nil
 }
