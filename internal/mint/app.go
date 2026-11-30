@@ -76,7 +76,7 @@ func appCommand(args []string, e credsEnv) error {
 			return errAppArgument
 		}
 	}
-	data, err := readRunFile(configPath, 1<<20)
+	data, err := readBoundedFile(configPath, 1<<20)
 	if err != nil {
 		return errors.New("cannot read the App configuration")
 	}

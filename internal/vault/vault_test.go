@@ -449,7 +449,7 @@ func TestStdinPrompterSupportsCreationAndUnlock(t *testing.T) {
 // --- credential specs ---
 
 func TestKnownCredentialSpecs(t *testing.T) {
-	want := []string{"github-app-private-key", "github-operator-pat", "copilot-token", "email-imap-password",
+	want := []string{"github-app-private-key", "copilot-token", "email-imap-password",
 		"email-oauth-refresh-token", "email-oauth-client-secret", "whatsapp-token", "whatsapp-app-secret",
 		"whatsapp-verify-token", "webhook-secret"}
 	var got []string
@@ -470,10 +470,6 @@ func TestSpecChecks(t *testing.T) {
 	require.ErrorContains(t, copilot.Check("has space"), "whitespace")
 	require.ErrorContains(t, copilot.Check(""), "empty")
 	require.ErrorContains(t, copilot.Check(strings.Repeat("a", maxFileSize)), "too large")
-
-	pat, _ := Lookup(GitHubOperatorPAT)
-	require.NoError(t, pat.Check("github_pat_abc"))
-	require.Error(t, pat.Check("ghp_abc"))
 
 	key := testPEM(t)
 	appKey, _ := Lookup(GitHubAppPrivateKey)

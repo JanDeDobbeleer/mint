@@ -12,7 +12,6 @@ import (
 // Credential names from design section 8. Config files refer to credentials by these names only.
 const (
 	GitHubAppPrivateKey    = "github-app-private-key" // the App and installation IDs are non-secret config
-	GitHubOperatorPAT      = "github-operator-pat"    // interactive launcher and `mint run` only
 	CopilotToken           = "copilot-token"
 	EmailIMAPPassword      = "email-imap-password"
 	EmailOAuthRefresh      = "email-oauth-refresh-token"
@@ -34,7 +33,6 @@ type Spec struct {
 
 var known = []Spec{
 	{Name: GitHubAppPrivateKey, Description: "GitHub App private key (PEM)", PEM: true, Validate: validatePEM},
-	{Name: GitHubOperatorPAT, Description: "operator fine-grained PAT, for the interactive launcher and `mint run`", Validate: validateFineGrainedPAT},
 	{Name: CopilotToken, Description: "token the Copilot CLI authenticates with", Validate: validateCopilotToken},
 	{Name: EmailIMAPPassword, Description: "IMAP password or app password"},
 	{Name: EmailOAuthRefresh, Description: "email OAuth refresh token (rotates at runtime)"},
@@ -96,13 +94,6 @@ func validatePEM(value string) error {
 		}
 	default:
 		return errors.New("expected an RSA private key")
-	}
-	return nil
-}
-
-func validateFineGrainedPAT(value string) error {
-	if !strings.HasPrefix(value, "github_pat_") {
-		return errors.New("expected a fine-grained token (github_pat_...)")
 	}
 	return nil
 }

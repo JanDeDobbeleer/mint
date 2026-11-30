@@ -36,7 +36,7 @@ func TestGitHubContentsRemainsInertBoundedText(t *testing.T) {
 	} {
 		body, _ := json.Marshal(map[string]string{"type": test.kind, "encoding": "base64",
 			"content": base64.StdEncoding.EncodeToString(test.data)})
-		binding := &runGitHub{client: githubReadFixture{body: body, err: test.upstream}}
+		binding := &projectGitHub{client: githubReadFixture{body: body, err: test.upstream}}
 		result, err := binding.Fetch(t.Context(), target)
 		if !test.valid {
 			if err == nil {

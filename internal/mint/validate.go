@@ -28,7 +28,7 @@ func runValidate(args []string, stdout io.Writer) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("configuration path must be absolute")
 	}
-	data, err := readRunFile(path, 1<<20)
+	data, err := readBoundedFile(path, 1<<20)
 	if err != nil {
 		return err
 	}

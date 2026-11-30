@@ -77,7 +77,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if options.config == "" {
 		options.config = daemonconfig.DefaultPath(directory)
 	}
-	data, err := readRunFile(options.config, 1<<20)
+	data, err := readBoundedFile(options.config, 1<<20)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	bindings := make(map[string]daemon.ProjectBinding)
 	providers := make(map[string]source.Source)
 	for name, project := range cfg.Projects {
-		client, err := newRunGitHub(cfg, name, core.Secret{}, key, cacheKey, directory, true)
+		client, err := newProjectGitHub(cfg, name, key, cacheKey, directory)
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 				PathPrefix: "/repos/" + strings.TrimPrefix(project.Repo, "github.com/"), Read: client.Fetch}}}
 		providers[name] = github
 	}
-	runner := localAgentRunner{runtimePath: options.copilot, credentials: make(map[string]core.Secret)}
+	runner := controllerRunner{runtimePath: options.copilot, credentials: make(map[string]core.Secret)}
 	secrets := []core.Secret{key, cacheKey}
 	for name := range cfg.Flows {
 		agents, err := flow.AgentNames(cfg, name)

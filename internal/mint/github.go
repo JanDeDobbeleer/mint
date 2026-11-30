@@ -21,27 +21,20 @@ import (
 	"github.com/JanDeDobbeleer/mint/internal/identity"
 )
 
-type runGitHub struct {
+// projectGitHub is the authenticated GitHub access for one project: a scoped API client, and the App sessions behind it.
+type projectGitHub struct {
 	client githubapi.API
 	app    *identity.App
 	read   *identity.Session
 }
 
-func newRunGitHub(cfg *daemonconfig.Config, project string, token, key, cacheKey core.Secret, directory string, appMode bool) (*runGitHub, error) {
-	binding := &runGitHub{}
+func newProjectGitHub(cfg *daemonconfig.Config, project string, key, cacheKey core.Secret, directory string) (*projectGitHub, error) {
+	binding := &projectGitHub{}
 	selected := cfg.Projects[project]
 	repo := strings.TrimPrefix(selected.Repo, "github.com/")
 	cache := filepath.Join(directory, "github-cache")
-	if !appMode {
-		if !strings.HasPrefix(token.Reveal(), "github_pat_") {
-			return nil, errors.New("local GitHub reads and publication require a repository-restricted fine-grained PAT")
-		}
-		client, err := githubapi.New(repo, token, 1, cache, cacheKey)
-		binding.client = client
-		return binding, err
-	}
 	if cfg.GitHubApp == nil || selected.RepositoryID <= 0 {
-		return nil, errors.New("app mode requires configured App and repository identifiers")
+		return nil, errors.New("the daemon requires a configured GitHub App and repository identifiers")
 	}
 	app, err := identity.NewApp(cfg.GitHubApp.Issuer, cfg.GitHubApp.InstallationID, key)
 	if err != nil {
@@ -60,13 +53,10 @@ func newRunGitHub(cfg *daemonconfig.Config, project string, token, key, cacheKey
 			return nil, errors.New("invalid scoped GitHub endpoint")
 		}
 		prefix := "/repos/" + repo
+		// Reads and issue/pull-request writes use the orchestrator role; only writes to Git data use the push role.
 		if method == http.MethodGet || (!strings.HasPrefix(target.Path, prefix+"/git/") &&
-			!strings.HasPrefix(target.Path, prefix+"/contents/") &&
-			target.Path != prefix+"/merges" && !strings.HasSuffix(target.Path, "/merge")) {
+			!strings.HasPrefix(target.Path, prefix+"/contents/")) {
 			return read.Acquire(ctx)
-		}
-		if target.Path == prefix+"/merges" || strings.HasSuffix(target.Path, "/merge") {
-			return app.Acquire(ctx, selected.RepositoryID, identity.Merge)
 		}
 		return app.Acquire(ctx, selected.RepositoryID, identity.Push)
 	}, cache, cacheKey)
@@ -78,7 +68,7 @@ func newRunGitHub(cfg *daemonconfig.Config, project string, token, key, cacheKey
 	return binding, nil
 }
 
-func (g *runGitHub) Close(ctx context.Context) error {
+func (g *projectGitHub) Close(ctx context.Context) error {
 	var result error
 	if client, ok := g.client.(interface{ Close() error }); ok {
 		result = errors.Join(result, client.Close())
@@ -92,7 +82,7 @@ func (g *runGitHub) Close(ctx context.Context) error {
 	return result
 }
 
-func (g *runGitHub) Fetch(ctx context.Context, address string) (broker.FetchResult, error) {
+func (g *projectGitHub) Fetch(ctx context.Context, address string) (broker.FetchResult, error) {
 	response, err := g.client.Request(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return broker.FetchResult{}, err

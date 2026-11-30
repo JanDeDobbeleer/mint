@@ -11,7 +11,6 @@ const help = `mint listens to GitHub issues and pull requests and runs each flow
 Usage:
   mint creds add|list|rm [NAME]
   mint app enroll [OPTIONS]
-  mint run [OPTIONS]
   mint serve [OPTIONS]
   mint validate [--config PATH]
 
@@ -28,8 +27,6 @@ func Run(ctx context.Context, args []string, _ string, stdin io.Reader, stdout, 
 	switch args[0] {
 	case "creds":
 		return runCreds(args[1:], stdin, stdout, stderr)
-	case "run":
-		return runFlow(ctx, args[1:], stdin, stdout, stderr)
 	case "app":
 		return runApp(args[1:], stdin, stdout, stderr)
 	case "serve":
