@@ -103,9 +103,15 @@ Verified:
 - Opt-in test: `MINT_MXC_SMOKE_HOST=<helper> go test -run TestHostToolchainSmoke ./internal/runtime/mxc`.
 - Rules that surfaced and stay in force: the executor refuses `USERPROFILE`/`HOME` and secret-looking variables, and the container needs `LOCALAPPDATA` to be present.
 
+Named-pipe reachability (the S12 gap), measured by opening every named pipe on the host for read+write and closing it at once, first as a normal user process and then inside the container (225 pipes, run once on 2026-11-30):
+- A normal process reaches **202** (51 open, 151 busy). The container reaches **7**, and the other 218 return "Access is denied" before any busy check.
+- The seven are `epmapper` (the RPC endpoint mapper) and six Chromium `crashpad_*` crash-handler pipes. Both are granted to all application packages by design.
+- Denied inside the container, though a normal process opens them: `claude-mcp-browser-bridge-*`, the `PSHost.*` PowerShell hosts, and the vendor update agents. No credential or control channel was reachable. The behaviour is default-deny by ACL: only a pipe with an explicit all-application-packages grant is reachable, so a pipe Mint creates later with a default ACL stays unreachable.
+- Residual: a hostile check could talk to those seven. A crash-handler pipe accepts crash reports from any client, which is a small attack surface and not a control channel. This is a snapshot of one machine at one time; rerun `pipeprobe` after installing new software that opens world-accessible pipes.
+- Not measured here: the S12 case of a pipe the helper itself owns with an explicit SDK deny rule. Mint does not rely on that rule now.
+
 Not yet verified:
-- **Which named pipes a contained process can open** (the S12 gap). This decides how much the accepted risk exposes.
-- Whether a dedicated low-privilege Windows user for checks shrinks that exposure.
+- Whether a dedicated low-privilege Windows user for checks shrinks the exposure further. Probably unnecessary given the pipe result below; revisit only if the accepted risk changes.
 - A vendored module (`-mod=vendor`) and a larger project under the read-only grant.
 - The per-check policy: the flow engine currently adds the workspace as **writable** for every execution. A Windows check must pass it read-only.
 
