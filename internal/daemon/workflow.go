@@ -48,7 +48,6 @@ type WorkflowOptions struct {
 	Executor       rt.Executor
 	HostExecutor   rt.Executor // runs `runs_on: windows` checks; nil when none is configured
 	Bindings       map[string]ProjectBinding
-	Prepare        func(context.Context, string, map[string]source.File, string) error
 	Signing        core.Secret
 	ConfigDigest   string
 	StateDirectory string
@@ -360,11 +359,6 @@ func (w *Workflows) Run(ctx context.Context, job Job) (resultState string, resul
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove controller storage: %w", err))
 		}
 	}()
-	if w.options.Prepare != nil {
-		if err := w.options.Prepare(ctx, job.Project, baseline, workspace); err != nil {
-			return "input_required", err
-		}
-	}
 	var checkpoint *flow.Checkpoint
 	if len(checkpointBytes) != 0 {
 		checkpoint, err = flow.DecodeCheckpoint(checkpointBytes, w.options.Signing, w.options.ConfigDigest)

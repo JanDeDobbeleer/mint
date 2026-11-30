@@ -1,8 +1,6 @@
 package mint
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +20,6 @@ import (
 	daemonconfig "github.com/JanDeDobbeleer/mint/internal/config"
 	"github.com/JanDeDobbeleer/mint/internal/core"
 	"github.com/JanDeDobbeleer/mint/internal/daemon"
-	"github.com/JanDeDobbeleer/mint/internal/environment"
 	"github.com/JanDeDobbeleer/mint/internal/flow"
 	"github.com/JanDeDobbeleer/mint/internal/githubapi"
 	"github.com/JanDeDobbeleer/mint/internal/integration"
@@ -45,7 +41,6 @@ The App key and provider credentials stay in Mint/controller storage.
 Online readers never execute; workspace commands always use certified offline MXC.
 GitHub signed journals are durable authority. Local queues and status are disposable.
 Ctrl+C cancels work; the next launch reconstructs signed checkpoints with fresh controllers.
-Approved default-branch environment descriptors never certify a new runtime image.
 `
 
 type serveOptions struct {
@@ -226,18 +221,6 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
 		return errors.New("cannot initialize private controller storage")
 	}
-	approvalKey, err := store.DeriveKey(environmentKeyInfo, 32)
-	if err != nil {
-		return err
-	}
-	defer approvalKey.Destroy()
-	keyBytes := []byte(approvalKey.Reveal())
-	images, err := openEnvironmentStore(directory, keyBytes)
-	clear(keyBytes)
-	if err != nil {
-		return err
-	}
-	defer func() { returned = errors.Join(returned, images.Close()) }()
 	denied := []string{directory, stateRoot, options.config}
 	if home, err := os.UserHomeDir(); err == nil {
 		denied = append(denied, filepath.Join(home, ".copilot"))
@@ -249,25 +232,6 @@ func runServe(ctx context.Context, args []string, statusOnly bool, stdin io.Read
 		Config: cfg, Runner: runner, Executor: executor, HostExecutor: hostExecutor, Bindings: bindings,
 		Signing: signing, ConfigDigest: configDigest, StateDirectory: stateRoot,
 		Owner: owner, Secrets: secrets, DeniedPaths: denied,
-		Prepare: func(_ context.Context, _ string, files map[string]source.File, workspace string) error {
-			file, exists := files[".mint/environment.yaml"]
-			if !exists {
-				return errors.New("offline daemon execution requires an approved default-branch environment descriptor")
-			}
-			descriptor, err := environment.ParseDescriptor(bytes.NewReader(file.Data))
-			if err != nil {
-				return err
-			}
-			if descriptor.Architecture != runtime.GOARCH || cfg.Execution.Image != "mint-wslc-offline:"+descriptor.RootfsSHA256 {
-				return errors.New("approved environment does not match the independently certified runtime image")
-			}
-			resolved, err := images.Resolve(descriptor)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = resolved.Close() }()
-			return stageDependencies(workspace, resolved)
-		},
 	})
 	if err != nil {
 		return err
@@ -368,59 +332,4 @@ func recoveryJob(project string, record journal.Record) (daemon.Job, error) {
 	return daemon.Job{Key: key, Run: record.State.Run, Project: project, Flow: record.State.Flow,
 		Event: core.Event{ID: "reconcile:" + record.State.Run, Source: eventSource, Verified: true,
 			Thread: core.ThreadRef{Source: eventSource, Key: record.State.Issue}}}, nil
-}
-
-func stageDependencies(workspace string, resolved *environment.Resolved) error {
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return errors.New("cannot open dependency staging workspace")
-	}
-	defer func() { _ = root.Close() }()
-	total := int64(0)
-	for _, dependency := range resolved.Descriptor.Dependencies {
-		file := resolved.Assets[dependency.SHA256]
-		if file == nil {
-			return errors.New("approved dependency archive is unavailable")
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return errors.New("cannot rewind approved dependency")
-		}
-		archive := tar.NewReader(file)
-		for {
-			header, err := archive.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil || !filepath.IsLocal(filepath.FromSlash(header.Name)) || strings.ContainsAny(header.Name, "\\:\x00") {
-				return errors.New("approved dependency archive contains an unsafe path")
-			}
-			name := filepath.Join(".mint-cache", "dependencies", dependency.Name, filepath.FromSlash(header.Name))
-			switch header.Typeflag {
-			case tar.TypeDir:
-				if err := root.MkdirAll(name, 0o700); err != nil {
-					return errors.New("cannot stage dependency directory")
-				}
-			case tar.TypeReg:
-				total += header.Size
-				if header.Size < 0 || header.Size > 64<<20 || total > 512<<20 {
-					return errors.New("approved dependencies exceed their staging budget")
-				}
-				if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-					return errors.New("cannot stage dependency directory")
-				}
-				output, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-				if err != nil {
-					return errors.New("cannot stage approved dependency")
-				}
-				_, copyErr := io.CopyN(output, archive, header.Size)
-				closeErr := output.Close()
-				if copyErr != nil || closeErr != nil {
-					return errors.New("cannot persist approved dependency")
-				}
-			default:
-				return errors.New("dependency staging refuses links and special files")
-			}
-		}
-	}
-	return nil
 }
