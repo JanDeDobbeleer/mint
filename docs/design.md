@@ -1,5 +1,11 @@
 # Mint daemon: design
 
+> **Superseded.** This document describes the earlier, larger design: a signed GitHub run journal with leases and
+> crash-resume, scheduled and merge-integration flows, staged environment descriptors and an interactive launcher. Those
+> were removed. [trimmed-layout.md](trimmed-layout.md) describes what Mint does now. Treat the sections below as
+> background and history, not as a description of the current code.
+
+
 Status: draft v5 with an implemented local split-plane slice (`mint run`, Go controllers, Rust MXC helper,
 structured A2A handoffs and trusted draft publication). Backend enablement remains certification-gated;
 see [S12](spikes/S12-offline-execution-and-agent-protocol.md) and

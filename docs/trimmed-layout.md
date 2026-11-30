@@ -1,6 +1,6 @@
-# Trimmed target layout (proposal)
+# Mint: what it does and how it is built
 
-Status: **decisions settled. Windows checks run on the host in an MXC ProcessContainer (maintainer-gated); the helper opt-in, host tool resolution, the named-pipe measurement and `runs_on` are implemented and verified. The prepare stage is implemented and verified. Four of the seven deletions are done; `journal`, `integration` and `schedule` wait on a durability decision.**
+Status: implemented on `feat/daemon-core`. Mint keeps local, short-lived state, publishes directly, runs a prepare stage and Windows host checks, and the signed run journal, merge integration, scheduling, environment staging and interactive launcher are gone. Open work is under "Order of work".
 
 ## Scope
 
@@ -21,16 +21,42 @@ Line counts below are non-test Go, measured on `feat/daemon-core` before the cle
 ```
 GitHub issue/PR event
   -> source/github        poll (ETag) or webhook; verify sender
-  -> daemon/router        sender trust + project + flow match (flows read from default branch only)
+  -> daemon/router        sender trust + project + flow match (trigger label required)
+  -> claim                consume the trigger label, post the status comment
   -> flow engine          stage 1 -> stage 2 -> ... ; each stage has a runtime profile
        analyst stage      online controller, read-only workspace, broker tools only, emits A2A handoff
        implement stage    offline controller, read/write workspace, broker tools -> Executor
        check stage        Executor runs predefined commands
-  -> actions              push branch / open PR / comment (Mint holds the token, never an agent)
-  -> report               one status comment, updated in place; resume marker inside it
+  -> actions              prepare / publish: push mint/<run>, open a draft PR (Mint holds the token, never an agent)
+  -> report               edit the status comment: PR link, error, or stopped
 ```
 
 The controller (Copilot SDK process) runs on the host with only broker tools. The boundary runs **commands**, not the agent. So the runtime question is "where do the commands run", which is already the `runtime.Executor` seam.
+
+## Run lifecycle
+
+State is local and short-lived. Nothing is stored in a database and a run in flight is not resumed after a restart.
+
+1. **Poll.** The source emits an event whenever an issue or pull request changes, including Mint's own comments. Routing
+   matches an event to a flow by source, kind, trigger label, state and sender.
+2. **Check, then claim.** `Workflows.Run` re-reads the thread. It stops without side effects if the thread is closed,
+   carries `mint:stop` or `mint:hold`, or no longer has the trigger label. Otherwise it **removes the trigger label**.
+   That `DELETE` is the claim: a `404` means another worker or the maintainer consumed it first, and the loser does
+   nothing. After the claim, later events no longer match, which is why nothing needs deduplicating locally.
+3. **Report.** Mint posts one status comment and edits it in place when the run ends: the draft pull request link, a
+   redacted error, a request for more information, or a note that the run stopped. The final edit uses a fresh context,
+   so a canceled run still reports. Re-applying the label starts a new run.
+4. **Run.** The flow engine stages a private workspace from the default branch and runs the stages. Controller storage and
+   the workspace are removed after a verified shutdown and retained, with the run marked `attention`, otherwise.
+5. **Publish.** `github.open-pr` validates the checked workspace against the output policy, then `publish.Push` writes the
+   change set as a commit on the default branch head and creates or moves `mint/<run>`. A retried run replaces its own
+   branch. Mint then opens a draft pull request or reuses the open one for that branch.
+
+Outcomes: `done`, `failed`, `stopped`, `needs_input`, `attention` and `retry`. Only `retry` is automatic, and only for
+transient errors before the claim, when nothing has been consumed. Once the label is consumed every outcome is terminal.
+
+Known limits: a crash or restart after the claim loses the run, and the status comment then stays at "started" until the
+maintainer re-applies the label. There is no multi-machine coordination; run one daemon per repository.
 
 ## Package decisions
 
@@ -46,19 +72,19 @@ The controller (Copilot SDK process) runs on the host with only broker tools. Th
 | `source` | 419 | KEEP | The listener. |
 | `runtime/mxc` + `native/mint-mxc` | 766 + Rust | KEEP | Linux/WSLC executor. |
 | `runtime/mxc` (processcontainer) | small | EXTEND | Windows check runner. |
-| `runtime/docker` | 78 | CUT | No Docker backend. |
-| `runtime/hostsandbox` | 247 | CUT | Interactive-launch compatibility only. |
+| `runtime/docker` | 78 | REMOVED | No Docker backend. |
+| `runtime/hostsandbox` | 247 | REMOVED | Interactive-launch compatibility only. |
 | `config` | 1328 | TRIM | Drop `schedule` and `vault` coupling; one YAML shape. |
-| `flow` | 1405 | TRIM | Keep stages, budgets, handoff routing. Simplify checkpoint/resume to the comment marker. |
+| `flow` | 1405 | TRIM (open) | Keep stages, budgets, handoff routing. Checkpoint, resume and wait are now unreachable from the daemon; see "Order of work". |
 | `daemon` | 1301 | TRIM | Keep `router`, `supervisor`, `workflow`. Delete `cron.go`. |
 | `action` | 504 | TRIM | Keep push, PR, comment, checks. |
-| `state` | 253 | KEEP, shrink | Resume marker codec. |
+| `state` | 253 | OPEN | Only the local PAT publishing path still uses it; see "Order of work". |
 | `vault` | 682 | TRIM | Named credentials only: App key, Copilot token. |
 | `mint` (CLI) | 2542 | TRIM | Keep `serve`, `run`, `setup`/`creds`/`image`/`app`. |
-| `journal` | 2423 | CUT | Largest package. Signed journals and retry/replay are not needed to listen-route-run-report. |
-| `integration` | 858 | CUT | Depends on `journal`; end-to-end gates. Rebuild a small smoke test instead. |
-| `schedule` | 111 | CUT | No cron triggers. |
-| `environment` | 1057 | CUT | Replaced by a baked toolchain image plus the prepare stage. |
+| `journal` | 2423 | REMOVED | Largest package. Signed journals and retry/replay are not needed to listen-route-run-report. |
+| `integration` | 858 | REMOVED | Depends on `journal`; end-to-end gates. Rebuild a small smoke test instead. |
+| `schedule` | 111 | REMOVED | No cron triggers. |
+| `environment` | 1057 | REMOVED | Replaced by a baked toolchain image plus the prepare stage. |
 
 Estimated result: about **12k lines of Go** (down from about 20k), plus the existing Rust helper. This is more than the earlier "about 3k" estimate, which assumed the split plane, A2A and the broker were dropped. They are not.
 
@@ -155,7 +181,9 @@ Limits, stated plainly:
 1. **Done.** `runs_on: linux|windows` on a check (default `linux`) with validation: a Windows check needs `execution.host.accept_host_isolation: true` and maintainer-only senders. A Windows check runs through its own broker over the host executor, with a read-only workspace and a per-check scratch directory for caches. It fails closed when no host executor is configured, and a failure feeds the same bounded retry. Opt-in end-to-end test: `MINT_MXC_SMOKE_HOST=<helper> go test -run TestWindowsCheckEndToEndOnTheHost ./internal/flow`.
 2. **Done.** Helper opt-in field `accept_host_isolation`, executor resolves host tools on the trusted PATH and grants them read-only, opt-in smoke test passes with a real `go test`, and the named-pipe probe is recorded above.
 3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
-4. **Partly done.** Removed: `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode (token store, `mint setup`, repository discovery), and `environment` (with `mint image` and the workflow Prepare hook). **Remaining and blocked on a decision:** `journal`, `integration` and `schedule`, which the daemon, scheduler and recovery path are built on. Removing them means choosing what restart and duplicate-run protection look like.
-5. Slim the flow resume path and config.
-6. Startup sweep for Mint-named WSLC containers.
-7. Rewrite `docs/design.md` and `docs/implementation-plan.md` to match; delete the stale milestone text.
+4. **Done.** Removed `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode, `environment` (with `mint image` and the workflow Prepare hook), the run `journal`, the merge `integration` gate and the `schedule` parser, replaced by the label claim and `publish.Push` (see "Run lifecycle").
+5. **Open: drop the legacy v1 config schema.** Nothing can run it any more (the daemon refuses v1 and the interactive mode is gone), but `config` still parses it, along with its example and about half of its tests.
+6. **Open: trim the flow engine.** Durable checkpoints, resume, `wait` stages and `ErrRetry` are now unreachable from the daemon. `mint run` still exercises some of them locally.
+7. **Open: decide the fate of `mint run`, `state` and the PAT publishing path** (`action/github`, `identity` PAT). They serve a local one-shot run that the daemon does not need.
+8. **Open: startup sweep** of leftover Mint-named WSLC containers after a crash.
+9. **Open:** the merge-only parts of the `githubtest` fixture (`/merges`, merge modes) have no users.

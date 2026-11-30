@@ -1,5 +1,11 @@
 # Implementation plan
 
+> **Superseded.** This document describes the earlier, larger design: a signed GitHub run journal with leases and
+> crash-resume, scheduled and merge-integration flows, staged environment descriptors and an interactive launcher. Those
+> were removed. [trimmed-layout.md](trimmed-layout.md) describes what Mint does now. Treat the sections below as
+> background and history, not as a description of the current code.
+
+
 Read [design.md](design.md) first (v5, online controllers/offline commands),
 [S12](spikes/S12-offline-execution-and-agent-protocol.md), [S11-mxc.md](spikes/S11-mxc.md), and
 [research-spikes.md](research-spikes.md) for the status of each spike and the hands-on tests still required. This plan
