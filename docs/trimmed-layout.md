@@ -1,6 +1,6 @@
 # Trimmed target layout (proposal)
 
-Status: **decisions settled. Windows checks run on the host in an MXC ProcessContainer (maintainer-gated); the helper opt-in, host tool resolution, the named-pipe measurement and `runs_on` are implemented and verified. The prepare stage is implemented and verified. The deletions are next.**
+Status: **decisions settled. Windows checks run on the host in an MXC ProcessContainer (maintainer-gated); the helper opt-in, host tool resolution, the named-pipe measurement and `runs_on` are implemented and verified. The prepare stage is implemented and verified. Four of the seven deletions are done; `journal`, `integration` and `schedule` wait on a durability decision.**
 
 ## Scope
 
@@ -155,7 +155,7 @@ Limits, stated plainly:
 1. **Done.** `runs_on: linux|windows` on a check (default `linux`) with validation: a Windows check needs `execution.host.accept_host_isolation: true` and maintainer-only senders. A Windows check runs through its own broker over the host executor, with a read-only workspace and a per-check scratch directory for caches. It fails closed when no host executor is configured, and a failure feeds the same bounded retry. Opt-in end-to-end test: `MINT_MXC_SMOKE_HOST=<helper> go test -run TestWindowsCheckEndToEndOnTheHost ./internal/flow`.
 2. **Done.** Helper opt-in field `accept_host_isolation`, executor resolves host tools on the trusted PATH and grants them read-only, opt-in smoke test passes with a real `go test`, and the named-pipe probe is recorded above.
 3. **Done.** The `prepare` action, with the online host container behind an explicit, Mint-only request flag (see above).
-4. Delete cut packages (`journal`, `integration`, `schedule`, `runtime/docker`, `environment`, `hostsandbox`). Fix compile errors.
+4. **Partly done.** Removed: `runtime/docker`, `runtime/hostsandbox`, the interactive launch mode (token store, `mint setup`, repository discovery), and `environment` (with `mint image` and the workflow Prepare hook). **Remaining and blocked on a decision:** `journal`, `integration` and `schedule`, which the daemon, scheduler and recovery path are built on. Removing them means choosing what restart and duplicate-run protection look like.
 5. Slim the flow resume path and config.
 6. Startup sweep for Mint-named WSLC containers.
 7. Rewrite `docs/design.md` and `docs/implementation-plan.md` to match; delete the stale milestone text.
