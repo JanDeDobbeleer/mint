@@ -187,4 +187,4 @@ Limits, stated plainly:
 7. **Open: decide the fate of `mint run`, `state` and the PAT publishing path** (`action/github`, `identity` PAT). They serve a local one-shot run that the daemon does not need.
 8. **Open: startup sweep** of leftover Mint-named WSLC containers after a crash.
 9. **Open:** the merge-only parts of the `githubtest` fixture (`/merges`, merge modes) have no users.
-10. **Open: the v1 policy compiler is dead.** `copilot.CompilePolicy`, `core.Policy`/`NetPolicy` and `AgentRequest.Policy` have no production caller since the config no longer produces a `core.Policy`.
+10. **Done.** Removed the dead v1 policy compiler: `copilot.CompilePolicy` and its golden files, `core.Policy` and `core.NetPolicy`, and `AgentRequest.Policy`.

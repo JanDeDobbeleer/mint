@@ -50,13 +50,6 @@ type FSPolicy struct {
 	Denied    []string
 }
 
-// NetPolicy is a generic egress definition.
-type NetPolicy struct {
-	Bundles      []string // named bundles: github, go, node, python, copilot
-	AllowedHosts []string
-	BlockedHosts []string // override allowed
-}
-
 // Limits bounds a session.
 type Limits struct {
 	CPUs         float64
@@ -64,14 +57,6 @@ type Limits struct {
 	PIDs         int
 	WallClock    time.Duration
 	StallTimeout time.Duration
-}
-
-// Policy is the generic sandbox definition that each runtime and agent compiles into its own settings.
-type Policy struct {
-	Credentials map[string][]string // credential name -> hosts it may be injected for
-	Filesystem  FSPolicy
-	Network     NetPolicy
-	Limits      Limits
 }
 
 // AgentInfo is what a runtime may know about an agent when it decides whether to host it.
